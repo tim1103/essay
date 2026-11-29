@@ -1,0 +1,85 @@
+{% extends "teacher/base.html" %}
+{% block title %}成绩下发向导{% endblock %}
+{% block page_title %}成绩下发向导{% endblock %}
+{% block crumb %}三步：上传 → 结构 → 匹配并发布；匹配到的行按本人绑定发布，未匹配行跳过{% endblock %}
+
+{% block content %}
+<div class="stepper" id="stepper">
+  <div class="step active" data-step="1"><span class="idx">1</span>上传 Excel</div>
+  <div class="step" data-step="2"><span class="idx">2</span>指定表结构</div>
+  <div class="step" data-step="3"><span class="idx">3</span>匹配并发布</div>
+</div>
+
+<div class="card wiz-pane active" data-pane="1">
+  <div class="card-title"><h2>第一步：上传成绩表</h2><span class="hint">支持 xls / xlsx，≤{{ limits.file }}</span></div>
+  <div class="toolbar">
+    <span class="file-pick">
+      <label class="btn" for="grade-file">选择文件</label>
+      <input type="file" id="grade-file" accept=".xls,.xlsx,.xlsm">
+      <span class="file-name" id="grade-file-name">未选择文件</span>
+    </span>
+    <button class="btn primary" id="btn-upload">上传并解析工作表</button>
+    <span class="hint-text" id="upload-note">已上传的草稿也可继续：在成绩列表点“继续编辑”。</span>
+  </div>
+  <div class="hint-text" style="line-height:1.9;margin-top:6px">
+    <p style="margin:0 0 6px"><strong>流程说明</strong></p>
+    <p style="margin:0">① 上传 Excel 后自动读取工作表；② 指定工作表与表头行数（两行表头会拼接成“科目·题号”），
+       系统自动识别学号/考号/姓名/班级列；③ 预览逐行匹配结果，重名或失败的行可点“改绑”手动指定，
+       确认发布后匹配到的行按学生本人绑定。</p>
+    <p style="margin:8px 0 0">无需选择权限：匹配到的行直接发给本人，重名/查无此人的行自动跳过、不发布。
+       学生只能看到“表头 + 本人一行”，服务端过滤，响应体中不会出现其他学生的数据。</p>
+  </div>
+</div>
+
+<div class="card wiz-pane" data-pane="2">
+  <div class="card-title"><h2>第二步：指定表结构</h2><span class="hint">两行表头会自动拼接为“科目·题号”</span></div>
+  <div class="toolbar">
+    <label class="hint-text">工作表</label>
+    <select class="input" id="sheet-select" style="width:180px"></select>
+    <label class="hint-text">表头行数</label>
+    <select class="input" id="header-rows" style="width:110px">
+      <option value="1">1 行</option>
+      <option value="2">2 行（含合并表头）</option>
+    </select>
+    <button class="btn primary" id="btn-parse">解析并匹配</button>
+  </div>
+  <div class="toolbar" id="ident-bar">
+    <span class="hint-text">标识列（自动识别，可手动指定）：</span>
+    <label class="hint-text">学号 <select class="input input-sm" id="ident-no"></select></label>
+    <label class="hint-text">考号 <select class="input input-sm" id="ident-exam"></select></label>
+    <label class="hint-text">姓名 <select class="input input-sm" id="ident-name"></select></label>
+    <label class="hint-text">班级 <select class="input input-sm" id="ident-class"></select></label>
+  </div>
+  <p class="hint-text">匹配优先级：学号 → 考号（名单已填考号才启用）→ 姓名+班级；仍重名或失败的行转人工。</p>
+</div>
+
+<div class="card wiz-pane" data-pane="3">
+  <div class="card-title">
+    <h2>第三步：匹配预览</h2>
+    <span class="hint" id="match-summary">—</span>
+  </div>
+  <div class="table-wrap" style="max-height:52vh">
+    <table class="data" id="match-preview">
+      <thead><tr id="preview-head"></tr></thead>
+      <tbody id="preview-body"><tr><td class="empty-row">请先在第二步解析</td></tr></tbody>
+    </table>
+  </div>
+  <div class="toolbar" style="margin-top:12px">
+    <button class="btn" id="btn-refresh">刷新匹配</button>
+    <span class="grow"></span>
+    <button class="btn primary" id="btn-publish">确认发布</button>
+  </div>
+</div>
+
+<script type="application/json" id="wizard-data">
+{
+  "gradeId": {{ (request.args.get('grade') or '')|tojson }},
+  "classes": {{ classes|tojson }},
+  "students": [{% for s in students %}{"id": {{ s.id|tojson }}, "name": {{ s.name|tojson }}, "class_name": {{ s.class_name|tojson }}}{% if not loop.last %},{% endif %}{% endfor %}]
+}
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/wizard.js') }}?v={{ app_version }}"></script>
+{% endblock %}

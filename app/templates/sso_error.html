@@ -1,0 +1,16 @@
+{% extends "student/base.html" %}
+{% from "_icons.html" import warn %}
+{% block title %}{{ title }}{% endblock %}
+{% block body_class %}page-blocked{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="login-card compact blocked-card">
+    <div class="state-icon">{{ warn(44) }}</div>
+    <h1>{{ title }}</h1>
+    <p class="sub">{{ hint }}</p>
+    <p class="code">错误码：{{ code }}</p>
+    <a class="btn-primary" href="{{ url_for('auth.login') }}">返回登录</a>
+  </div>
+</div>
+{% endblock %}

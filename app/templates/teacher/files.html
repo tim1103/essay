@@ -1,0 +1,304 @@
+{% extends "teacher/base.html" %}
+{% block title %}文件与数据{% endblock %}
+{% block page_title %}文件与数据{% endblock %}
+{% block crumb %}共 {{ total }} 份文件 · 阅读进度按人数；改权限/改绑/换文件夹立即生效；撤回为终态{% endblock %}
+
+{% block content %}
+<style>
+/* —— 合并页：KPI + 视图切换 —— */
+.fd-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+@media(max-width:820px){.fd-kpis{grid-template-columns:repeat(2,1fr)}}
+.fd-kpi{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.fd-kpi .lab{font-size:11.5px;color:var(--muted)}
+.fd-kpi .val{font-size:25px;font-weight:700;letter-spacing:-.5px;margin:6px 0 2px;font-family:var(--mono)}
+.fd-kpi .val small{font-size:13px;color:var(--muted);font-weight:400}
+.fd-kpi.warn .val{color:var(--warn)}.fd-kpi.danger .val{color:var(--danger)}
+.fd-tabs{display:flex;gap:4px;background:var(--surface-3);border-radius:10px;padding:4px;margin-bottom:16px;width:max-content;max-width:100%;overflow:auto}
+.fd-tabs button{border:0;background:transparent;padding:9px 16px;border-radius:7px;font-size:13px;font-weight:600;color:var(--text-3);cursor:pointer;white-space:nowrap}
+.fd-tabs button.on{background:var(--surface);color:var(--accent);box-shadow:var(--shadow)}
+.fd-view[hidden]{display:none!important}
+/* 阅读进度（按人数） */
+.fd-prog{min-width:120px}
+.fd-prog .t{font-size:11.5px;color:var(--text-2);white-space:nowrap}
+.fd-prog .t b{font-family:var(--mono);font-size:13px;color:var(--accent)}
+.fd-prog .bar{height:6px;background:var(--surface-3);border-radius:999px;overflow:hidden;margin-top:5px;min-width:90px}
+.fd-prog .bar i{display:block;height:100%;border-radius:999px;background:var(--success)}
+.fd-prog .bar i.low{background:var(--warn)}.fd-prog .bar i.zero{background:var(--danger)}
+/* 班级汇总 */
+.fd-classcards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+@media(max-width:820px){.fd-classcards{grid-template-columns:1fr}}
+.fd-cc{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px}
+.fd-cc .cn{font-size:14px;font-weight:700;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
+.fd-cc .row{display:flex;justify-content:space-between;font-size:12px;color:var(--text-3);padding:5px 0;border-bottom:1px dashed var(--line)}
+.fd-cc .row:last-child{border:0}.fd-cc .row b{font-family:var(--mono);color:var(--text-2)}
+.fd-cc .rate-lab{font-size:11px;color:var(--muted);margin-top:12px}
+.fd-cc .rate{font-size:22px;font-weight:700;color:var(--accent);font-family:var(--mono)}
+/* 批次分组 */
+.batch-head td{background:var(--violet-soft,#F3EEFB);color:var(--violet,#6B3FC0);cursor:pointer}
+.batch-head .batch-caret{display:inline-block;transition:transform .18s;font-size:11px}
+.batch-head.collapsed .batch-caret{transform:rotate(-90deg)}
+.batch-head .batch-name{font-weight:700}
+.batch-head .batch-meta{font-size:11.5px;color:var(--muted);margin-left:8px}
+tr.batch-child.collapsed{display:none}
+tr.batch-child td:first-child{color:var(--muted);font-size:12px}
+</style>
+
+<!-- 顶部 KPI -->
+<div class="fd-kpis">
+  <div class="fd-kpi"><div class="lab">已发布文件</div><div class="val">{{ kpi.published }}<small> 份</small></div><div class="foot">当前筛选 {{ total }} 份</div></div>
+  <div class="fd-kpi"><div class="lab">平均打开率</div><div class="val">{{ kpi.avg_rate }}<small>%</small></div><div class="foot">按人数统计</div></div>
+  <div class="fd-kpi warn"><div class="lab">有未读内容的学生</div><div class="val">{{ kpi.unread_students }}<small> 人</small></div><div class="foot">需提醒查看</div></div>
+  <div class="fd-kpi danger"><div class="lab">转换失败</div><div class="val">{{ kpi.convert_failed }}<small> 份</small></div><div class="foot">可在行内重试</div></div>
+</div>
+
+<!-- 视图切换（按你的确认：不做总览趋势图；保留文件与班级汇总） -->
+<div class="fd-tabs" id="fd-tabs">
+  <button class="on" data-view="files">文件列表（{{ total }}）</button>
+  <button data-view="class">班级汇总</button>
+</div>
+
+<!-- 视图：文件列表 -->
+<div class="fd-view" data-view="files">
+<div class="card">
+  <form class="toolbar" method="get" action="{{ url_for('teacher.files') }}">
+    <select class="input" name="status">
+      <option value="published" {% if status == 'published' %}selected{% endif %}>已发布</option>
+      <option value="pending" {% if status == 'pending' %}selected{% endif %}>仅教师可见（待处理）</option>
+      <option value="withdrawn" {% if status == 'withdrawn' %}selected{% endif %}>已撤回</option>
+      <option value="all" {% if status == 'all' %}selected{% endif %}>全部</option>
+    </select>
+    <select class="input" name="scope">
+      <option value="">全部权限</option>
+      {% for k, v in scope_label.items() %}
+      <option value="{{ k }}" {% if scope == k %}selected{% endif %}>{{ v }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="folder">
+      <option value="">全部文件夹</option>
+      <option value="root" {% if folder == 'root' %}selected{% endif %}>（未放入文件夹）</option>
+      {% for f in flat %}
+      <option value="{{ f.id }}" {% if folder == f.id|string %}selected{% endif %}>{{ '　' * f.depth }}{{ f.name }}</option>
+      {% endfor %}
+    </select>
+    <input class="input" type="search" name="q" value="{{ q }}" placeholder="搜索文件名" style="width:200px">
+    <button class="btn" type="submit">筛选</button>
+    <span class="grow"></span>
+    <a class="btn primary" href="{{ url_for('teacher.upload') }}">上传文件</a>
+  </form>
+
+  <div class="table-wrap">
+    <table class="data" id="file-table">
+      <thead>
+        <tr>
+          <th style="width:30px"></th>
+          <th>文件</th>
+          <th style="width:78px">格式</th>
+          <th style="width:150px">权限</th>
+          <th style="width:120px">绑定学生</th>
+          <th style="width:140px">阅读进度</th>
+          <th style="width:120px">文件夹</th>
+          <th style="width:132px">发送日期</th>
+          <th style="width:112px">状态</th>
+          <th style="width:280px">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% macro file_row(f, idx=None, in_group=false) %}
+        <tr data-id="{{ f.id }}" data-title="{{ f.title }}" data-scope="{{ f.scope_type }}"
+            data-bound="{{ f.bound_student_id or '' }}" data-folder="{{ f.folder_id or '' }}"
+            data-fmt="{{ f.fmt_key }}" data-match="{{ f.match_status or '' }}"
+            {% if in_group %}class="batch-child" data-batch-child="{{ f.batch_id }}"{% endif %}>
+          <td>{% if in_group %}↳{% endif %}</td>
+          <td>
+            <div class="ellipsis" title="{{ f.orig_name or f.title }}">
+              <a href="#" class="file-name-link" data-detail="{{ f.id }}" data-title="{{ f.title }}" style="color:var(--accent);text-decoration:none">{{ f.title }}</a>
+            </div>
+            <div class="hint-text">{{ f.size|fsize }}{% if f.match_status and f.match_status != 'matched' %} · 识别：{{ match_label.get(f.match_status, f.match_status) }}{% endif %}</div>
+          </td>
+          <td><span class="badge blue">{{ fmt_label.get(f.fmt_key, f.fmt_key) }}</span>
+            {% if f.preview_status == 'failed' %}<span class="badge red">转换失败</span>{% endif %}
+            {% if f.preview_status == 'pending' %}<span class="badge amber">转换中</span>{% endif %}
+          </td>
+          <td>{{ scope_label.get(f.scope_type, f.scope_type) }}</td>
+          <td>{{ (f.stu_name ~ '（' ~ f.bound_student_id ~ '）') if f.bound_student_id else '—' }}</td>
+          <td>
+            <div class="fd-prog" data-detail="{{ f.id }}" data-title="{{ f.title }}" style="cursor:pointer">
+              {% set r = f.read %}
+              {% if r.total %}
+              <div class="t"><b>{{ r.opened }}</b> / {{ r.total }} 人已读 · {{ r.rate }}%</div>
+              <div class="bar"><i class="{{ 'zero' if r.rate == 0 else ('low' if r.rate < 60 else '') }}" style="width:{{ r.rate }}%"></i></div>
+              {% else %}
+              <span class="hint-text">—（无可见学生）</span>
+              {% endif %}
+            </div>
+          </td>
+          <td>{{ folder_names.get(f.folder_id, '—') }}</td>
+          <td class="nowrap">{{ f.sent_at|dt }}</td>
+          <td>
+            <span class="status-cell">
+            {% if f.status == 'published' %}
+              <span class="badge green">已发布</span>
+              {% if f.scope_type == 'none' %}<span class="badge gray" title="权限为“无权限（仅教师）”，学生看不到">学生不可见</span>{% endif %}
+            {% elif f.status == 'pending' %}
+              <span class="badge amber">待确认</span>
+            {% elif f.status == 'withdrawn' %}
+              <span class="badge red">已撤回</span>
+            {% else %}
+              <span class="badge gray">已删除</span>
+            {% endif %}
+            </span>
+          </td>
+          <td>
+            <div class="row-actions">
+              <button class="btn sm" data-detail="{{ f.id }}" data-title="{{ f.title }}" type="button">明细</button>
+              <a class="btn sm" href="{{ url_for('teacher.preview', file_id=f.id) }}" target="_blank">预览</a>
+              <button class="btn sm" data-edit>编辑</button>
+              {% if f.preview_status == 'failed' %}
+              <button class="btn sm" data-api="POST" data-url="/api/files/{{ f.id }}/retry-convert" data-toast="已重新加入转换队列">重试</button>
+              {% endif %}
+              <a class="btn sm" href="{{ url_for('teacher.download', file_id=f.id) }}">下载</a>
+              {% if f.status == 'published' %}
+              <button class="btn sm" data-api="POST" data-url="/api/files/{{ f.id }}/withdraw"
+                      data-confirm="撤回文件::撤回后学生立即不可见，且无法再次发布，如需再发请重新上传。::这是终态操作，请确认。::撤回">撤回</button>
+              {% endif %}
+              {% if f.status != 'deleted' %}
+              <button class="btn sm danger" data-api="POST" data-url="/api/files/{{ f.id }}/delete"
+                      data-confirm="删除文件::删除后学生不可见，文件进入回收站（不可还原），统计记录保留。::请确认删除。::删除">删除</button>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endmacro %}
+
+        {% if not rows %}
+        <tr><td colspan="10" class="empty-row">没有符合条件的文件</td></tr>
+        {% endif %}
+        {# display_groups 由后端按 sent_at 顺序、相邻同批聚合；个人报告组可折叠，与其他文件在同一张表里。 #}
+        {% for g in display_groups %}
+          {% if g['is_personal'] %}
+          <tr class="batch-head" data-batch-head="{{ g['batch'] }}" data-toggle-batch="{{ g['batch'] }}">
+            <td><span class="batch-caret">▾</span></td>
+            <td colspan="9">
+              <span class="badge purple">同批 {{ g['items']|length }} 份</span>
+              <span class="batch-name">个人批改报告 · {{ g['items']|length }} 份</span>
+              <span class="batch-meta">点击展开/收起 · 每行可预览 / 看明细 / 看阅读进度</span>
+            </td>
+          </tr>
+          {% for f in g['items'] %}
+            {{ file_row(f, in_group=true) }}
+          {% endfor %}
+          {% else %}
+            {% for f in g['items'] %}
+              {{ file_row(f) }}
+            {% endfor %}
+          {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if page_count > 1 %}
+  <div class="toolbar" style="margin:12px 0 0">
+    <span class="hint-text">第 {{ page }} / {{ page_count }} 页</span>
+    <span class="grow"></span>
+    {% if page > 1 %}
+    <a class="btn sm" href="{{ url_for('teacher.files', status=status, scope=scope, folder=folder, q=q, page=page-1) }}">上一页</a>
+    {% endif %}
+    {% if page < page_count %}
+    <a class="btn sm" href="{{ url_for('teacher.files', status=status, scope=scope, folder=folder, q=q, page=page+1) }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+</div>
+
+<!-- 视图：班级汇总 -->
+<div class="fd-view" data-view="class" hidden>
+  <div class="card">
+    <h2 style="font-size:16px;margin:0 0 3px">班级汇总</h2>
+    <p class="lead" style="font-size:12.5px;color:var(--muted);margin:0 0 16px">哪个班读得怎么样，一屏对比。打开率按人数统计，口径与文件明细一致。</p>
+    {% if class_cards %}
+    <div class="fd-classcards">
+      {% for c in class_cards %}
+      <div class="fd-cc">
+        <div class="cn">{{ c.class_name }}
+          <span class="badge {{ 'green' if c.open_rate >= 75 else ('amber' if c.open_rate >= 50 else 'red') }}">{{ '良好' if c.open_rate >= 75 else ('需关注' if c.open_rate >= 50 else '偏低') }}</span>
+        </div>
+        <div class="row"><span>学生数</span><b>{{ c.students }}</b></div>
+        <div class="row"><span>已打开人数</span><b>{{ c.opened_students }}</b></div>
+        <div class="row"><span>发布人次</span><b>{{ c.published }}</b></div>
+        <div class="row"><span>打开人次</span><b>{{ c.opened_pairs }}</b></div>
+        <div class="row"><span>累计时长</span><b>{{ c.duration }}</b></div>
+        <div class="rate-lab">文件打开率</div><div class="rate">{{ c.open_rate }}%</div>
+        <div class="rate-lab">成绩打开率</div><div class="rate" style="font-size:16px">{{ c.grade_rate }}%</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="hint-text">暂无班级数据。</p>
+    {% endif %}
+  </div>
+</div>
+
+<!-- 文件明细抽屉：逐学生打开情况 + 就地编辑权限/改绑 -->
+<div id="fd-mask" class="fd-mask"></div>
+<aside id="fd-drawer" class="fd-drawer">
+  <div class="fd-head">
+    <div style="flex:1;min-width:0">
+      <h3 id="fd-title">文件明细</h3>
+      <div class="fd-meta" id="fd-meta">—</div>
+    </div>
+    <button class="btn sm" id="fd-edit" type="button">编辑权限 / 改绑</button>
+    <button class="btn sm" id="fd-close" type="button">✕</button>
+  </div>
+  <div class="fd-body">
+    <div class="fd-stats">
+      <div class="fd-stat"><div class="v" id="fd-opened">—</div><div class="l">已打开</div></div>
+      <div class="fd-stat"><div class="v" id="fd-unopened">—</div><div class="l">未打开</div></div>
+      <div class="fd-stat"><div class="v" id="fd-rate">—</div><div class="l">打开率（按人数）</div></div>
+    </div>
+    <div class="fd-tools">
+      <button class="btn sm on" data-fd-filter="all">全部</button>
+      <button class="btn sm" data-fd-filter="open">已打开</button>
+      <button class="btn sm" data-fd-filter="unopen">未打开</button>
+    </div>
+    <div class="fd-table-wrap">
+      <table class="data fd-table">
+        <thead><tr><th>学生</th><th>班级</th><th>状态</th><th>次数</th><th>最近打开</th></tr></thead>
+        <tbody id="fd-rows"><tr><td colspan="5" class="empty-row">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</aside>
+<style>
+.fd-mask{position:fixed;inset:0;background:rgba(20,23,28,.4);z-index:80;opacity:0;pointer-events:none;transition:.2s}
+.fd-mask.on{opacity:1;pointer-events:auto}
+.fd-drawer{position:fixed;top:0;right:0;bottom:0;width:min(620px,95vw);background:var(--surface-2);z-index:81;transform:translateX(100%);transition:.25s;overflow:auto;box-shadow:-12px 0 40px rgba(20,23,28,.18)}
+.fd-drawer.on{transform:none}
+.fd-head{position:sticky;top:0;background:var(--surface);border-bottom:1px solid var(--line);padding:14px 16px;display:flex;align-items:flex-start;gap:8px;z-index:2}
+.fd-head h3{font-size:15px;margin:0 0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fd-meta{font-size:11.5px;color:var(--muted)}
+.fd-body{padding:16px}
+.fd-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
+.fd-stat{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px}
+.fd-stat .v{font-size:20px;font-weight:700;font-family:var(--mono);color:var(--accent)}
+.fd-stat .l{font-size:11px;color:var(--muted);margin-top:3px}
+.fd-tools{display:flex;gap:6px;margin-bottom:10px}
+.fd-tools .btn.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.fd-table-wrap{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.fd-table{min-width:0}
+.fd-table th,.fd-table td{padding:9px 10px;font-size:12px}
+</style>
+
+<script type="application/json" id="files-data">
+{
+  "classes": {{ classes|tojson }},
+  "students": [{% for s in students %}{"id": {{ s.id|tojson }}, "name": {{ s.name|tojson }}, "class_name": {{ s.class_name|tojson }}}{% if not loop.last %},{% endif %}{% endfor %}],
+  "folders": [{% for f in flat %}{"id": {{ f.id }}, "name": {{ (('　' * f.depth) + f.name)|tojson }}}{% if not loop.last %},{% endif %}{% endfor %}]
+}
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/files.js') }}?v={{ app_version }}"></script>
+{% endblock %}

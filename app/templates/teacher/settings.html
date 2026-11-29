@@ -1,0 +1,70 @@
+{% extends "teacher/base.html" %}
+{% block title %}设置{% endblock %}
+{% block page_title %}设置{% endblock %}
+{% block crumb %}共享密钥仅服务端持有；HTTP 内网部署、无备份为已知悉风险{% endblock %}
+
+{% block content %}
+<div class="grid cols-2">
+  <div class="card">
+    <div class="card-title"><h2>SSO 共享密钥</h2><span class="hint">外部系统服务端签名用</span></div>
+    <p class="hint-text">签名串（按规格书模板顺序，也兼容 key 字典序）：</p>
+    <div class="selectable mono">sid={sid}&amp;name={name}&amp;ts={ts}&amp;nonce={nonce}</div>
+    <p class="hint-text" style="margin-top:10px">密钥（可选中复制，平台不提供复制按钮）：</p>
+    <div class="selectable mono" id="sso-secret">{{ sso_secret }}</div>
+    <p class="hint-text" style="margin-top:10px">
+      说明：浏览器在 HTTP 下无法使用 crypto.subtle，签名必须由外部系统服务端生成。修改密钥请编辑 config.ini 的 sso_secret 后重启服务。
+    </p>
+    <p class="hint-text">
+      示例链接：<span class="mono">/sso/login?sid=2023001&amp;name=张三&amp;ts=1764230400&amp;nonce=32位随机&amp;sign=HMAC</span>
+    </p>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><h2>运行信息</h2><span class="hint">v{{ app_version }}</span></div>
+    <table class="data kv-table">
+      <tbody>
+        <tr><th style="width:104px">数据目录</th><td class="mono">{{ config.DATA_DIR }}</td></tr>
+        <tr><th>原文件目录</th><td class="mono">{{ config.FILES_DIR }}</td></tr>
+        <tr><th>预览产物</th><td class="mono">{{ config.PREVIEW_DIR }}</td></tr>
+        <tr><th>上传暂存</th><td class="mono">{{ config.TMP_DIR }}（TTL {{ config.UPLOAD_SESSION_TTL_HOURS }} 小时）</td></tr>
+        <tr><th>数据库</th><td class="mono">{{ config.DB_PATH }}</td></tr>
+        <tr><th>LibreOffice</th><td class="mono">{{ config.SOFFICE_PATH }}</td></tr>
+        <tr><th>磁盘</th><td>{{ disk.free }} 可用 / 共 {{ disk.total }}</td></tr>
+        <tr><th>累计文件</th><td>{{ counts.files }} 个，{{ counts.size|fsize }}</td></tr>
+        <tr><th>上限</th><td>文档 {{ limits.file }} · 音频 {{ limits.audio }} · 视频 {{ limits.video }} · ZIP {{ limits.zip }}（解压总上限 {{ limits.zip_total }}）</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>操作审计（最近 100 条）</h2><span class="hint">上传确认 / 撤回 / 删除 / 改权限 / 管控变更 / 重置密码 / 清空回收站</span></div>
+  <div class="table-wrap" style="max-height:46vh">
+    <table class="data">
+      <thead><tr><th style="width:160px">时间</th><th style="width:170px">操作</th><th style="width:120px">操作者</th><th>详情</th><th style="width:120px">IP</th></tr></thead>
+      <tbody>
+        {% for a in audits %}
+        <tr>
+          <td class="nowrap">{{ a.ts }}</td>
+          <td><span class="badge blue" title="{{ a.action }}">{{ a.action|action }}</span></td>
+          <td class="mono">{{ a.actor }}</td>
+          <td class="ellipsis">{{ a.detail }}</td>
+          <td class="mono">{{ a.ip }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty-row">暂无审计记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card danger-zone">
+  <div class="card-title"><h2>已知悉风险（部署说明）</h2></div>
+  <ul class="hint-text" style="margin:0;padding-left:18px;line-height:1.9">
+    <li>HTTP 内网部署，不做 HTTPS：局域网内明文传输，需保证内网可信。</li>
+    <li>不做自动备份：SQLite 与文件均在单机磁盘，请自行定期复制 data 目录。</li>
+    <li>视频不转码不检测：H.265 需实机验证，播放失败会提示转 H.264 MP4。</li>
+  </ul>
+</div>
+{% endblock %}

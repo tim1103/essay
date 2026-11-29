@@ -1,0 +1,73 @@
+{% extends "teacher/base.html" %}
+{% block title %}学生名单{% endblock %}
+{% block page_title %}学生名单{% endblock %}
+{% block crumb %}共 {{ total }} 人 · 学号 7 位且永不复用，重名请人工处理{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="toolbar">
+    <form method="get" class="toolbar" style="margin:0; gap:8px;">
+      <input class="input" type="search" name="q" value="{{ q }}" placeholder="搜索学号 / 姓名 / 考号" style="width:220px">
+      <select class="input" name="class">
+        <option value="">全部班级</option>
+        {% for c in classes %}
+        <option value="{{ c }}" {% if cls == c %}selected{% endif %}>{{ c }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn" type="submit">筛选</button>
+    </form>
+    <span class="grow"></span>
+    <a class="btn" href="{{ url_for('teacher_api.api_student_template') }}">下载模板</a>
+    <button class="btn" id="btn-import">Excel 导入</button>
+    <button class="btn primary" id="btn-add">新增学生</button>
+    <input type="file" id="import-file" accept=".xlsx" hidden>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data" id="students-table">
+      <thead>
+        <tr>
+          <th style="width:110px">学号</th>
+          <th style="width:110px">姓名</th>
+          <th style="width:130px">班级</th>
+          <th style="width:100px">考号</th>
+          <th style="width:110px">状态</th>
+          <th style="width:250px">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in rows %}
+        <tr data-sid="{{ s.id }}" data-name="{{ s.name }}" data-class="{{ s.class_name }}" data-exam="{{ s.exam_no or '' }}">
+          <td class="mono">{{ s.id }}</td>
+          <td>{{ s.name }}</td>
+          <td>{{ s.class_name or '—' }}</td>
+          <td>{{ s.exam_no or '—' }}</td>
+          <td>
+            {% if s.is_active %}
+              <span class="badge green">启用</span>
+            {% else %}
+              <span class="badge gray">停用</span>
+            {% endif %}
+            {% if s.must_change_pw %}<span class="badge amber">待改密</span>{% endif %}
+          </td>
+          <td>
+            <div class="row-actions">
+              <button class="btn sm" data-act="edit">编辑</button>
+              <button class="btn sm" data-act="reset">重置密码</button>
+              <button class="btn sm" data-act="toggle">{{ '停用' if s.is_active else '启用' }}</button>
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-row">还没有学生，先导入名单或手动新增</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/students.js') }}?v={{ app_version }}"></script>
+{% endblock %}

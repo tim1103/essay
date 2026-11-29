@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F1F3F7">
+<meta name="color-scheme" content="light">
+<meta name="app-base" content="{{ app_base }}">
+<title>{% block title %}我的报告{% endblock %}</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+<script src="{{ url_for('static', filename='js/base-path.js') }}?v={{ app_version }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}?v={{ app_version }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/student.css') }}?v={{ app_version }}">
+</head>
+<body class="{% block body_class %}{% endblock %}">
+{% block content %}{% endblock %}
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="offline-banner" class="offline-banner" hidden>
+  <span>网络已断开，请检查网络后重试</span>
+  <button type="button" id="offline-retry">重试</button>
+</div>
+<script src="{{ url_for('static', filename='js/student.js') }}?v={{ app_version }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

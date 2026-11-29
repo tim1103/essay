@@ -1,0 +1,35 @@
+/* 平台定制：精简工具栏 + 侧栏默认不展开（资源同源，符合 CSP） */
+
+/* 1) 隐藏不需要的工具栏/菜单项：打开文件、打印、下载、演示模式、绘图、添加文本、添加图片 */
+#openFile,
+#secondaryOpenFile,
+#print,
+#secondaryPrint,
+#download,
+#secondaryDownload,
+#presentationMode,
+#editorFreeText,
+#editorInk,
+#editorStamp,
+#editorModeButtons,
+#viewBookmark,
+#viewBookmarkSeparator {
+  display: none !important;
+}
+
+/* 移除分隔线留下的空档 */
+.verticalToolbarSeparator.hiddenMediumView,
+#toolbarViewerRight > .verticalToolbarSeparator {
+  display: none !important;
+}
+
+/* 2) 侧栏默认不展开：默认隐藏侧栏容器，仅在用户主动点击切换按钮（.sidebarOpen）后显示。
+      official viewer.js 默认不打开侧栏，这里额外防御历史状态残留导致的自动展开。 */
+#sidebarContainer {
+  visibility: hidden !important;
+  inset-inline-start: calc(-1 * var(--sidebar-width)) !important;
+}
+#outerContainer.sidebarOpen #sidebarContainer {
+  visibility: visible !important;
+  inset-inline-start: 0 !important;
+}

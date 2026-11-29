@@ -1,0 +1,87 @@
+{% extends "teacher/base.html" %}
+{% block title %}功能管控{% endblock %}
+{% block page_title %}功能管控{% endblock %}
+{% block crumb %}功能管控只保留全局设置：对所有学生统一生效{% endblock %}
+
+{% block content %}
+<div class="grid cols-2">
+  <div class="card">
+    <div class="card-title"><h2>全局功能管控</h2><span class="hint">对所有学生统一生效</span></div>
+    <form id="global-form">
+      <div class="table-wrap">
+        <table class="data matrix">
+          <thead><tr><th>功能</th><th style="width:120px">状态</th></tr></thead>
+          <tbody>
+            {% for gname, ks in meta_groups %}
+            <tr class="group-row"><td colspan="2">{{ gname }}</td></tr>
+            {% for k in ks %}
+            <tr>
+              <td>
+                <div class="key-name">{{ keys[k].label }}</div>
+                <div class="key-desc">{{ keys[k].desc }}</div>
+              </td>
+              <td>
+                {% if keys[k].type == 'bool' %}
+                <label class="switch">
+                  <input type="checkbox" data-key="{{ k }}" {% if overrides.get(k, defaults[k]) %}checked{% endif %}>
+                  <span data-switch-label>{{ '开启' if overrides.get(k, defaults[k]) else '关闭' }}</span>
+                </label>
+                {% else %}
+                <input class="input input-sm" type="number" min="0" style="width:90px"
+                       data-key="{{ k }}" value="{{ overrides.get(k, defaults[k]) }}">
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="toolbar" style="margin:12px 0 0">
+        <button class="btn primary" type="submit">保存全局设置</button>
+        <span class="hint-text">关闭“预览总开关”后，学生端所有文件置灰。</span>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><h2>以学生视角预览</h2><span class="hint">实时展示该生的生效值</span></div>
+    <form class="toolbar" method="get" action="{{ url_for('teacher.controls') }}" style="margin:0 0 10px">
+      <select class="input" name="preview_student" style="width:220px">
+        <option value="">选择学生</option>
+        {% for s in students %}
+        <option value="{{ s.id }}" {% if preview_sid == s.id %}selected{% endif %}>{{ s.id }} {{ s.name }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn" type="submit">查看</button>
+    </form>
+
+    {% if preview %}
+    <p class="hint-text">{{ preview.student.name }}（{{ preview.student.class_name or '未分班' }}）的生效值：</p>
+    <div class="table-wrap">
+      <table class="data matrix">
+        <thead><tr><th>功能</th><th style="width:80px">生效值</th></tr></thead>
+        <tbody>
+          {% for k, v in preview.vals.items() %}
+          <tr>
+            <td class="key-name">{{ keys[k].label if k in keys else k }}</td>
+            <td class="eff-val">
+              {% if v is sameas true %}<span class="badge green">开</span>
+              {% elif v is sameas false %}<span class="badge gray">关</span>
+              {% else %}{{ v }}{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="hint-text">选择学生后可查看每个开关对该生的实际生效值（全局设置）。</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/controls.js') }}?v={{ app_version }}"></script>
+{% endblock %}

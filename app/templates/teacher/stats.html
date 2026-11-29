@@ -1,0 +1,113 @@
+{% extends "teacher/base.html" %}
+{% block title %}查看统计{% endblock %}
+{% block page_title %}查看统计{% endblock %}
+{% block crumb %}打开次数 = 每次成功进入预览计 1 次（刷新算新一次）；时长精度 ±5s，成绩只记打开{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="toolbar">
+    <div class="seg" id="stat-tabs">
+      <a class="btn {{ 'primary' if tab == 'personal' }}" href="{{ url_for('teacher.stats_page', tab='personal') }}">个人报告</a>
+      <a class="btn {{ 'primary' if tab == 'public' }}" href="{{ url_for('teacher.stats_page', tab='public') }}">公共资料</a>
+      <a class="btn {{ 'primary' if tab == 'grades' }}" href="{{ url_for('teacher.stats_page', tab='grades') }}">成绩</a>
+      <a class="btn {{ 'primary' if tab == 'class' }}" href="{{ url_for('teacher.stats_page', tab='class') }}">班级汇总</a>
+    </div>
+  </div>
+
+  <form class="toolbar" method="get" action="{{ url_for('teacher.stats_page') }}">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <label class="hint-text">从 <input class="input" type="date" name="from" value="{{ date_from }}"></label>
+    <label class="hint-text">到 <input class="input" type="date" name="to" value="{{ date_to }}"></label>
+    <select class="input" name="class">
+      <option value="">全部班级</option>
+      {% for c in classes %}
+      <option value="{{ c }}" {% if cls == c %}selected{% endif %}>{{ c }}</option>
+      {% endfor %}
+    </select>
+    <select class="input" name="student">
+      <option value="">全部学生</option>
+      {% for s in students %}
+      <option value="{{ s.id }}" {% if sid == s.id %}selected{% endif %}>{{ s.id }} {{ s.name }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn" type="submit">筛选</button>
+    <span class="grow"></span>
+    <a class="btn" href="{{ url_for('teacher_api.api_stats_export') }}?tab={{ tab }}&fmt=csv&from={{ date_from|urlencode }}&to={{ date_to|urlencode }}&student={{ sid|urlencode }}&class={{ cls|urlencode }}">导出 CSV</a>
+    <a class="btn" href="{{ url_for('teacher_api.api_stats_export') }}?tab={{ tab }}&fmt=xlsx&from={{ date_from|urlencode }}&to={{ date_to|urlencode }}&student={{ sid|urlencode }}&class={{ cls|urlencode }}">导出 Excel</a>
+  </form>
+
+  {% if tab == 'class' %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>班级</th>
+          <th class="num">学生数</th>
+          <th class="num">发布数（授权文件）</th>
+          <th class="num">打开人数</th>
+          <th class="num">打开率</th>
+          <th class="num">累计时长</th>
+          <th class="num">成绩打开率</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td>{{ r.class_name }}</td>
+          <td class="num">{{ r.students }}</td>
+          <td class="num">{{ r.published }}</td>
+          <td class="num">{{ r.opened_students }}</td>
+          <td class="num">{{ r.open_rate }}%</td>
+          <td class="num">{{ r.duration }}</td>
+          <td class="num">{{ r.grade_rate }}%</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty-row">暂无数据</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="table-wrap" style="max-height:60vh">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>文件名</th>
+          <th style="width:110px">学生</th>
+          <th style="width:100px">学号</th>
+          <th style="width:130px">班级</th>
+          <th style="width:80px">是否打开</th>
+          <th style="width:150px">首次打开</th>
+          <th style="width:150px">最近打开</th>
+          <th class="num" style="width:80px">次数</th>
+          <th class="num" style="width:110px">累计时长</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="ellipsis">{{ r.file }}</td>
+          <td>{{ r.student }}</td>
+          <td class="mono">{{ r.sid }}</td>
+          <td>{{ r.class_name }}</td>
+          <td>
+            {% if r.opened == '是' %}<span class="badge green">已打开</span>
+            {% else %}<span class="badge gray">未打开</span>{% endif %}
+          </td>
+          <td class="nowrap">{{ r.first_open or '—' }}</td>
+          <td class="nowrap">{{ r.last_open or '—' }}</td>
+          <td class="num">{{ r.count }}</td>
+          <td class="num">{{ r.duration }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="empty-row">暂无数据</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <p class="hint-text" style="margin-top:10px">
+    日期筛选按“打开时间”。删除文件后统计仍保留（使用标题/班级快照）。公共资料按实际查看学生逐人记录。
+  </p>
+</div>
+{% endblock %}

@@ -1,0 +1,220 @@
+-- 作文批改报告平台 · 数据库结构（SQLite / WAL）
+-- 与《实施规格书 v1.0-final》§3 数据模型一致。
+-- 约定：所有时间字段为本地时间字符串 'YYYY-MM-DD HH:MM:SS'
+
+PRAGMA foreign_keys = ON;
+
+-- ============ 学生（唯一身份 = 7 位学号，永不复用） ============
+CREATE TABLE IF NOT EXISTS students (
+  id              TEXT PRIMARY KEY,              -- 7 位学号
+  name            TEXT NOT NULL,
+  class_name      TEXT NOT NULL DEFAULT '',
+  exam_no         TEXT,                          -- 考号（可选）
+  password_hash   TEXT NOT NULL,
+  must_change_pw  INTEGER NOT NULL DEFAULT 1,
+  is_active       INTEGER NOT NULL DEFAULT 1,
+  session_epoch   INTEGER NOT NULL DEFAULT 0,    -- 停用/重置密码时 +1，立即吊销全部会话
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_students_class ON students(class_name);
+CREATE INDEX IF NOT EXISTS idx_students_name  ON students(name);
+CREATE INDEX IF NOT EXISTS idx_students_exam  ON students(exam_no);
+
+-- ============ 教师（单教师） ============
+CREATE TABLE IF NOT EXISTS teacher (
+  id              INTEGER PRIMARY KEY CHECK (id = 1),
+  username        TEXT NOT NULL UNIQUE,
+  password_hash   TEXT NOT NULL,
+  must_change_pw  INTEGER NOT NULL DEFAULT 1,
+  session_epoch   INTEGER NOT NULL DEFAULT 0
+);
+
+-- ============ 小组 ============
+CREATE TABLE IF NOT EXISTS groups (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE,
+  created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id    INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  student_id  TEXT NOT NULL,
+  PRIMARY KEY (group_id, student_id)
+);
+
+-- ============ 文件夹（多级嵌套；学生不可自建；不改变权限） ============
+CREATE TABLE IF NOT EXISTS folders (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  parent_id   INTEGER REFERENCES folders(id),
+  name        TEXT NOT NULL,
+  sort        INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL
+);
+
+-- ============ 文件（含纯文本随笔 kind='note'） ============
+CREATE TABLE IF NOT EXISTS files (
+  id                TEXT PRIMARY KEY,            -- uuid，不透明 ID
+  kind              TEXT NOT NULL DEFAULT 'file',-- file | note
+  title             TEXT NOT NULL,
+  orig_name         TEXT,
+  ext               TEXT,
+  fmt_key           TEXT NOT NULL,               -- pdf/word/ppt/excel/txt/md/note/image/audio/video/html
+  size              INTEGER NOT NULL DEFAULT 0,
+  storage_path      TEXT,                        -- 原文件（Web 根外，uuid 命名）
+  preview_path      TEXT,                        -- 预览产物（PDF / 净化 HTML）
+  preview_status    TEXT NOT NULL DEFAULT 'none',-- none/pending/ready/failed
+  preview_error     TEXT,
+  folder_id         INTEGER,
+  scope_type        TEXT NOT NULL DEFAULT 'none',-- none/grade/class/multi_class/group/multi_student/single
+  bound_student_id  TEXT,
+  status            TEXT NOT NULL DEFAULT 'published', -- published/withdrawn/deleted
+  sent_at           TEXT,                        -- 确认上传的服务器时间（N 天窗口起算点）
+  confirmed_at      TEXT,
+  deleted_at        TEXT,
+  note_body         TEXT,
+  purged            INTEGER NOT NULL DEFAULT 0,  -- 清空回收站后=1（物理文件已删，统计仍保留）
+  match_status      TEXT,                        -- matched/unmatched/dup_name/multi_match/conflict/manual_rebound
+  auto_student_id   TEXT,                        -- 自动识别命中的学生（供教师改绑参考）
+  batch_id          TEXT,                        -- 同一次上传会话的批次号（个人报告合并查看用）
+  orig_name_snapshot TEXT,                       -- 删除后统计继续显示
+  folder_snapshot   TEXT,                        -- 删除时的文件夹名（回收站显示“原文件夹”）
+  created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_files_status_sent ON files(status, sent_at);
+CREATE INDEX IF NOT EXISTS idx_files_folder      ON files(folder_id);
+CREATE INDEX IF NOT EXISTS idx_files_bound       ON files(bound_student_id);
+
+CREATE TABLE IF NOT EXISTS file_scope_targets (
+  file_id      TEXT NOT NULL,
+  target_type  TEXT NOT NULL,                    -- class / group / student
+  target_id    TEXT NOT NULL,
+  PRIMARY KEY (file_id, target_type, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_fst_file ON file_scope_targets(file_id);
+CREATE INDEX IF NOT EXISTS idx_fst_target ON file_scope_targets(target_type, target_id);
+
+-- ============ 成绩 ============
+CREATE TABLE IF NOT EXISTS grades (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  title             TEXT NOT NULL,
+  orig_name         TEXT,
+  storage_path      TEXT,
+  sheet_name        TEXT,
+  header_rows       INTEGER NOT NULL DEFAULT 1,
+  scope_type        TEXT NOT NULL DEFAULT 'none',
+  status            TEXT NOT NULL DEFAULT 'published', -- draft/published/withdrawn/deleted
+  sent_at           TEXT,
+  header_json       TEXT,
+  ident_columns_json TEXT,
+  created_at        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grade_scope_targets (
+  grade_id     INTEGER NOT NULL,
+  target_type  TEXT NOT NULL,
+  target_id    TEXT NOT NULL,
+  PRIMARY KEY (grade_id, target_type, target_id)
+);
+CREATE TABLE IF NOT EXISTS grade_rows (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  grade_id      INTEGER NOT NULL,
+  student_id    TEXT,
+  row_json      TEXT NOT NULL,
+  match_status  TEXT NOT NULL DEFAULT 'unmatched',
+  raw_name      TEXT,
+  raw_class     TEXT,
+  raw_no        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_grade_rows_grade ON grade_rows(grade_id);
+CREATE INDEX IF NOT EXISTS idx_grade_rows_student ON grade_rows(student_id);
+
+-- ============ 查看统计 ============
+CREATE TABLE IF NOT EXISTS file_views (
+  file_id        TEXT NOT NULL,
+  student_id     TEXT NOT NULL,
+  first_open     TEXT NOT NULL,
+  last_open      TEXT NOT NULL,
+  open_count     INTEGER NOT NULL DEFAULT 1,
+  total_seconds  INTEGER NOT NULL DEFAULT 0,
+  title_snapshot TEXT,
+  class_snapshot TEXT,
+  PRIMARY KEY (file_id, student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_file_views_student ON file_views(student_id, file_id);
+
+CREATE TABLE IF NOT EXISTS grade_views (
+  grade_id    INTEGER NOT NULL,
+  student_id  TEXT NOT NULL,
+  first_open  TEXT NOT NULL,
+  last_open   TEXT NOT NULL,
+  open_count  INTEGER NOT NULL DEFAULT 1,
+  title_snapshot TEXT,
+  class_snapshot TEXT,
+  PRIMARY KEY (grade_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS view_sessions (
+  id            TEXT PRIMARY KEY,
+  file_id       TEXT NOT NULL,
+  student_id    TEXT NOT NULL,
+  started_at    TEXT NOT NULL,
+  last_beat_at  TEXT NOT NULL,
+  visible       INTEGER NOT NULL DEFAULT 1,
+  active        INTEGER NOT NULL DEFAULT 1,
+  client_token  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_vs_active ON view_sessions(student_id, file_id, active);
+
+CREATE TABLE IF NOT EXISTS favorites (
+  student_id  TEXT NOT NULL,
+  file_id     TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (student_id, file_id)
+);
+
+-- ============ 功能管控（scope: global/class/group/student） ============
+CREATE TABLE IF NOT EXISTS settings (
+  scope_type  TEXT NOT NULL,
+  scope_id    TEXT NOT NULL DEFAULT '',
+  key         TEXT NOT NULL,
+  value       TEXT NOT NULL,                    -- JSON
+  PRIMARY KEY (scope_type, scope_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_settings_scope ON settings(scope_type, scope_id);
+
+CREATE TABLE IF NOT EXISTS announcement (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  content     TEXT NOT NULL DEFAULT '',
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  updated_at  TEXT
+);
+
+-- ============ 外部跳转登录 ============
+CREATE TABLE IF NOT EXISTS sso_nonces (
+  nonce    TEXT PRIMARY KEY,
+  used_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sso_logs (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts      TEXT NOT NULL,
+  sid     TEXT,
+  name    TEXT,
+  reason  TEXT,
+  detail  TEXT,
+  ip      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts      TEXT NOT NULL,
+  actor   TEXT,
+  action  TEXT NOT NULL,
+  detail  TEXT,
+  ip      TEXT
+);
+
+-- ============ 上传会话（暂存元数据；文件在 data/tmp/<token>/） ============
+CREATE TABLE IF NOT EXISTS upload_sessions (
+  token       TEXT PRIMARY KEY,
+  teacher_id  INTEGER NOT NULL DEFAULT 1,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);

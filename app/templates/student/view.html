@@ -1,0 +1,109 @@
+{% extends "student/base.html" %}
+{% from "_icons.html" import warn, audio %}
+{% block title %}{{ v.title }}{% endblock %}
+{% block body_class %}page-view{% endblock %}
+
+{% block content %}
+{# PDF / Word / PPT 统一走 pdf.js 官方 viewer；Word/PPT 由服务端先转成 PDF #}
+{% set pdf_mode = v.fmt_key == 'pdf' or (v.fmt_key in ('word', 'ppt') and v.preview_status == 'ready') %}
+{% set pdf_variant = 'preview' if v.fmt_key in ('word', 'ppt') else 'original' %}
+{% set pdf_src = v.stream_base ~ '?variant=' ~ pdf_variant %}
+<div class="viewer" id="viewer" data-id="{{ v.id }}" data-fmt="{{ v.fmt_key }}"
+     data-kind="{{ v.kind }}" data-status="{{ v.preview_status }}">
+  <header class="view-top">
+    <a class="back" href="{{ v.back_url or url_for('student.home', tab=('mine' if v.kind == 'note' else 'class')) }}" aria-label="返回">←</a>
+    <h1 class="view-title">{{ v.title }}</h1>
+    <div class="view-tools" id="view-tools"></div>
+  </header>
+
+  <div class="view-body" id="view-body">
+    {% if pdf_mode %}
+    <div class="pdf-shell">
+      <iframe class="pdf-frame" id="pdf-frame" title="PDF 预览"
+              src="{{ url_for('static', filename='vendor/pdfjs/web/viewer.html') }}?file={{ pdf_src|urlencode }}"></iframe>
+    </div>
+
+    {% elif v.fmt_key in ('word', 'ppt') %}
+    <div class="pdf-shell">
+      {% if v.preview_status == 'pending' %}
+      <div class="state-box" id="converting">
+        <div class="spinner"></div>
+        <p>转换中，请稍候…</p>
+        <p class="hint">首次打开需要几秒钟，完成后会自动显示</p>
+      </div>
+      {% else %}
+      <div class="state-box" id="failed">
+        <div class="state-icon">{{ warn(44) }}</div>
+        <p>转换失败，请联系教师</p>
+        <button class="btn-ghost" id="retry-btn" type="button">重试</button>
+      </div>
+      {% endif %}
+    </div>
+
+    {% elif v.fmt_key == 'excel' %}
+    <div class="sheet-shell">
+      {% if v.preview_status == 'pending' %}
+      <div class="state-box" id="converting">
+        <div class="spinner"></div>
+        <p>表格解析中…</p>
+      </div>
+      {% else %}
+      <div id="sheet-host" class="shadow-host"></div>
+      {% endif %}
+    </div>
+
+    {% elif v.kind == 'note' %}
+    <article class="note-body" id="note-body">
+      <div class="note-text" id="note-text">{{ v.note_body }}</div>
+    </article>
+
+    {% elif v.fmt_key in ('txt', 'md') %}
+    <div class="text-shell">
+      <div class="skeleton"></div>
+    </div>
+
+    {% elif v.fmt_key == 'image' %}
+    <div class="image-shell" id="image-shell">
+      <div class="skeleton"></div>
+    </div>
+
+    {% elif v.fmt_key == 'audio' %}
+    <div class="media-shell audio-shell">
+      <div class="media-card">
+        <div class="media-icon">{{ audio(44) }}</div>
+        <div class="media-title">{{ v.title }}</div>
+        <audio id="media" controls controlsList="nodownload" preload="metadata"
+               src="{{ v.stream_base }}?variant=original"></audio>
+      </div>
+    </div>
+
+    {% elif v.fmt_key == 'video' %}
+    <div class="media-shell video-shell">
+      <video id="media" controls playsinline controlsList="nodownload" preload="metadata"
+             poster=""
+             src="{{ v.stream_base }}?variant=original"></video>
+      <p class="video-hint" id="video-hint" hidden>视频播放失败。平台会自动把 H.265 等编码转为 H.264，请稍后刷新重试；如仍失败请联系教师。</p>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<script type="application/json" id="view-data">
+{
+  "id": {{ v.id|tojson }},
+  "fmt": {{ v.fmt_key|tojson }},
+  "kind": {{ v.kind|tojson }},
+  "status": {{ v.preview_status|tojson }},
+  "title": {{ v.title|tojson }},
+  "csrf": {{ csrf_token|tojson }},
+  "stream": {{ v.stream_base|tojson }},
+  "mode": {{ ('slide' if v.fmt_key == 'ppt' else 'scroll')|tojson }},
+  "track": {{ (false if v.no_track else true)|tojson }}
+}
+</script>
+{% endblock %}
+
+{% block scripts %}
+{# pdf.js viewer 自带工具栏与渲染脚本，主页面只需加载预览逻辑 #}
+<script src="{{ url_for('static', filename='js/view.js') }}?v={{ app_version }}"></script>
+{% endblock %}

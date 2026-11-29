@@ -1,0 +1,52 @@
+{% extends "teacher/base.html" %}
+{% block title %}外部登录日志{% endblock %}
+{% block page_title %}外部登录日志{% endblock %}
+{% block crumb %}SSO 失败原因可查：停用 / 过期 / 重放 / 错签 / 未知学号 / 姓名不一致{% endblock %}
+
+{% block content %}
+<div class="card">
+  <form class="toolbar" method="get" action="{{ url_for('teacher.sso_logs') }}">
+    <select class="input" name="reason">
+      <option value="">全部结果</option>
+      {% for r in ['OK','SSO_DISABLED','EXPIRED','REPLAY','BAD_SIGN','UNKNOWN_SID','DISABLED','BAD_PARAM'] %}
+      <option value="{{ r }}" {% if reason == r %}selected{% endif %}>{{ r }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn" type="submit">筛选</button>
+    <span class="grow"></span>
+    <span class="hint-text">仅展示最近 300 条</span>
+  </form>
+
+  <div class="table-wrap" style="max-height:66vh">
+    <table class="data">
+      <thead>
+        <tr>
+          <th style="width:160px">时间</th>
+          <th style="width:100px">学号</th>
+          <th style="width:100px">姓名</th>
+          <th style="width:130px">结果</th>
+          <th>详情</th>
+          <th style="width:130px">IP</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="nowrap">{{ r.ts }}</td>
+          <td class="mono">{{ r.sid }}</td>
+          <td>{{ r.name }}</td>
+          <td>
+            {% if r.reason == 'OK' %}<span class="badge green">成功</span>
+            {% else %}<span class="badge red">{{ r.reason }}</span>{% endif %}
+          </td>
+          <td class="ellipsis">{{ r.detail }}</td>
+          <td class="mono">{{ r.ip }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-row">暂无日志</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

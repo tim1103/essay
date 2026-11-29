@@ -1,0 +1,232 @@
+"""学生端页面：首页（我的报告/班级资料/收藏/成绩）、预览页、成绩详情。"""
+from __future__ import annotations
+
+from flask import Blueprint, redirect, render_template, request, url_for
+
+from ..db import query, query_one
+from ..folders import build_tree, path_of
+from ..security import current_student, student_required
+from ..settings_resolver import effective_settings
+from ..visibility import (collect_student_grades, collect_student_items, grade_scope_matches,
+                          unread_count)
+from ..utils import now_iso
+
+bp = Blueprint("student", __name__)
+
+TABS = [
+    ("overview", "总览"),
+    ("mine", "我的报告"),
+    ("class", "班级资料"),
+    ("grades", "成绩"),
+    ("fav", "收藏"),
+]
+
+
+@bp.get("/")
+@student_required
+def home():
+    stu = current_student()
+    eff = effective_settings(stu)
+    tab = request.args.get("tab") or "overview"
+    if tab not in {t[0] for t in TABS} | {"all"}:
+        tab = "overview"
+    if tab == "grades" and not eff.get("grades_show", True):
+        tab = "overview"
+    if tab == "fav" and not eff.get("favorites_show", True):
+        tab = "overview"
+
+    q = (request.args.get("q") or "").strip()
+    sort = "asc" if request.args.get("sort") == "asc" else "desc"
+    unread_only = request.args.get("unread") == "1"
+    folder_id = request.args.get("folder")
+    folder_id = int(folder_id) if folder_id and folder_id.isdigit() else None
+    if not eff.get("folders_show", True):
+        folder_id = None
+
+    list_enabled = bool(eff.get("file_list_show", True))
+    items = collect_student_items(stu, eff) if list_enabled else []
+    total_unread = unread_count(stu, eff)
+
+    grades = []
+    if eff.get("grades_show", True):
+        grades = collect_student_grades(stu, eff)
+
+    # 分类
+    if tab == "mine":
+        items = [it for it in items if it["is_my_report"]]
+    elif tab == "class":
+        items = [it for it in items if not it["is_my_report"]]
+    elif tab == "fav":
+        items = [it for it in items if it["favorited"]]
+    # tab == 'all'：不筛选（未读入口用）
+
+    if tab == "grades":
+        if q:
+            items, grades = [], [g for g in grades if q.lower() in g["title"].lower()]
+        else:
+            items = []
+        if unread_only:
+            grades = [g for g in grades if g["unread"]]
+        grades.sort(key=lambda g: g["sent_at"] or "", reverse=(sort == "desc"))
+    elif tab == "all" and unread_only:
+        # “去看看”入口：tab=all + unread=1 时，文件与成绩都要按未读筛选。
+        # 修复：原实现只筛了 items，成绩未参与筛选，且模板只在 tab=='grades' 渲染成绩，
+        # 导致提示行红点计入的新成绩在此入口完全不可见。
+        if q:
+            items = [it for it in items if q.lower() in (it["title"] or "").lower()]
+            grades = [g for g in grades if q.lower() in g["title"].lower()]
+        items = [it for it in items if it["unread"]]
+        grades = [g for g in grades if g["unread"]]
+        items.sort(key=lambda it: (it["sent_at"] or ""), reverse=(sort == "desc"))
+        grades.sort(key=lambda g: g["sent_at"] or "", reverse=(sort == "desc"))
+    else:
+        if q:
+            items = [it for it in items if q.lower() in (it["title"] or "").lower()]
+        items.sort(key=lambda it: (it["sent_at"] or ""), reverse=(sort == "desc"))
+        if tab == "overview":
+            # 总览：成绩与文件按同一时间方向排序
+            grades.sort(key=lambda g: g["sent_at"] or "", reverse=(sort == "desc"))
+
+    # 文件夹树（仅文件类 tab）
+    tree, crumbs, subfolders = [], [], []
+    items_total = len(items)
+    # “去看看”（只看未读）是跨文件夹的全量入口，不能再按根目录过滤，
+    # 否则子文件夹里的未读文件会被这里过滤掉，与红点数字不一致。
+    if eff.get("folders_show", True) and tab in ("overview", "mine", "class", "all") and not unread_only:
+        counts: dict = {}
+
+        def walk(nodes):
+            total = 0
+            for n in nodes:
+                c = sum(1 for it in items if it["folder_id"] == n["id"])
+                sub = walk(n["children"])
+                n["count"] = c + sub
+                counts[n["id"]] = n["count"]
+                total += n["count"]
+            return total
+
+        tree = build_tree()
+        walk(tree)
+        crumbs = path_of(folder_id)
+        if folder_id:
+            def find(nodes, fid):
+                for n in nodes:
+                    if n["id"] == fid:
+                        return n
+                    got = find(n["children"], fid)
+                    if got:
+                        return got
+                return None
+
+            node = find(tree, folder_id)
+            subfolders = node["children"] if node else []
+            items = [it for it in items if it["folder_id"] == folder_id]
+        else:
+            subfolders = tree
+            items = [it for it in items if not it["folder_id"]]
+
+    announcement = None
+    if eff.get("announcement_show", True):
+        row = query_one("SELECT * FROM announcement WHERE id=1")
+        if row and row["enabled"] and row["content"].strip():
+            announcement = row["content"].strip()
+
+    # 顶部 tab 徽标：我的报告数量、收藏数量
+    all_items = collect_student_items(stu, eff) if list_enabled else []
+    tab_counts = {
+        "mine": sum(1 for it in all_items if it["is_my_report"]),
+        "fav": sum(1 for it in all_items if it["favorited"]),
+    }
+
+    return render_template(
+        "student/home.html",
+        tab=tab, tabs=TABS, items=items, grades=grades, total_unread=total_unread,
+        ann=announcement, eff=eff, tree=tree, crumbs=crumbs, subfolders=subfolders,
+        folder_id=folder_id, q=q, sort=sort, unread_only=unread_only,
+        list_enabled=list_enabled, items_total=items_total, tab_counts=tab_counts,
+        unread_show=eff.get("unread_show", True), favorites_show=eff.get("favorites_show", True),
+        grades_show=eff.get("grades_show", True),
+    )
+
+
+@bp.get("/view/<file_id>")
+@student_required
+def view(file_id: str):
+    from ..visibility import get_file_for_student
+
+    stu = current_student()
+    eff = effective_settings(stu)
+    row, item, reason = get_file_for_student(file_id, stu)
+    if row is None and reason == "not_found":
+        return redirect(url_for("student.home"))
+    if reason:
+        from ..visibility import REASON_TEXT
+
+        return render_template(
+            "student/blocked.html", title="暂不可查看",
+            message=REASON_TEXT.get(reason, "该内容暂不可查看"),
+            item=item,
+        )
+
+    viewer = {
+        "id": row["id"],
+        "title": row["title"],
+        "fmt_key": row["fmt_key"],
+        "kind": row["kind"],
+        "preview_status": row["preview_status"],
+        "note_body": row["note_body"] or "",
+        "ext": row["ext"],
+        "sent_at": row["sent_at"],
+        "stream_base": url_for("files_api.stream", file_id=row["id"]),
+    }
+    return render_template("student/view.html", v=viewer, eff=eff)
+
+
+@bp.get("/grades")
+@student_required
+def grades():
+    return redirect(url_for("student.home", tab="grades"))
+
+
+@bp.get("/grades/<int:gid>")
+@student_required
+def grade_detail(gid: int):
+    stu = current_student()
+    eff = effective_settings(stu)
+    if not eff.get("grades_show", True):
+        return render_template("student/blocked.html", title="成绩暂不可查看", message="成绩功能已关闭", item=None)
+
+    g = query_one("SELECT * FROM grades WHERE id=?", (gid,))
+    if g is None or g["status"] != "published":
+        return redirect(url_for("student.home", tab="grades"))
+    if not grade_scope_matches(stu, g):
+        return render_template("student/blocked.html", title="暂不可查看", message="你不在该成绩的发布范围内", item=None)
+    row = query_one("SELECT * FROM grade_rows WHERE grade_id=? AND student_id=?", (gid, stu["id"]))
+    if row is None:
+        return render_template("student/blocked.html", title="暂无成绩", message="本次成绩没有你的记录", item=None)
+
+    import json
+
+    from ..stats import open_grade
+
+    open_grade(gid, stu)  # 以本人行成功渲染为准：只记打开，不计时长
+
+    header = json.loads(g["header_json"] or "[]")
+    cells = json.loads(row["row_json"] or "[]")
+    # 卡片式：身份列（学号/姓名/班级等）单独展示，其余列按「科目 + 分数」生成卡片。
+    identity_keys = {"学号", "姓名", "班级", "考号", "座位号", "编号", "序号", "学生", "名字", "班", "性别"}
+    identity_prefixes = ("学号", "姓名", "班级", "考号", "座位号", "编号", "序号")
+    identity, cards = [], []
+    for h, c in zip(header, cells):
+        name = str(h).strip()
+        is_identity = name in identity_keys or any(name.startswith(k) for k in identity_prefixes)
+        (identity if is_identity else cards).append((name or "—", c))
+    return render_template(
+        "student/grade_detail.html", g=g, header=header, cells=cells,
+        identity=identity, cards=cards, opened_at=now_iso()
+    )
+
+
+@bp.get("/disabled")
+def disabled():
+    return render_template("student/blocked.html", title="账号已停用", message="你的账号已被教师停用，请联系教师。", item=None)

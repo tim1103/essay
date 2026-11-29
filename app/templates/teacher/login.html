@@ -1,0 +1,33 @@
+{% extends "student/base.html" %}
+{% block title %}教师登录{% endblock %}
+{% block body_class %}page-login{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="login-card">
+    <div class="login-head">
+      <div class="mark">师</div>
+      <h1>教师管理端</h1>
+      <p class="sub">学情中心 · 内网部署</p>
+    </div>
+
+    {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+
+    <form method="post" action="{{ url_for('auth.teacher_login') }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <label class="field">
+        <span>账号</span>
+        <input type="text" name="username" value="{{ username or 'admin' }}" autocomplete="username" required>
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input type="password" name="password" placeholder="请输入密码" autocomplete="current-password" required>
+      </label>
+      <button class="btn-primary" type="submit">登 录</button>
+    </form>
+
+    <p class="login-tip">初始账号 admin / 123456，首次登录需修改密码</p>
+    <p class="login-tip"><a class="muted-link" href="{{ url_for('auth.login') }}">学生登录</a></p>
+  </div>
+</div>
+{% endblock %}

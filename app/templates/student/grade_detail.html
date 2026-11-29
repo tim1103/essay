@@ -1,0 +1,36 @@
+{% extends "student/base.html" %}
+{% block title %}{{ g.title }} · 成绩{% endblock %}
+{% block body_class %}page-grade{% endblock %}
+
+{% block content %}
+<div class="viewer">
+  <header class="view-top">
+    <a class="back" href="{{ url_for('student.home', tab='grades') }}" aria-label="返回">←</a>
+    <h1 class="view-title">{{ g.title }}</h1>
+    <div class="view-tools"><span class="tool-info">{{ g.sent_at|dt('%Y-%m-%d') }}</span></div>
+  </header>
+
+  <div class="view-body grade-body">
+    <div class="grade-card">
+      {% if identity %}
+      <div class="grade-identity">
+        {% for k, v in identity %}<span class="gi-item"><em>{{ k }}</em>{{ v }}</span>{% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="grade-cards">
+        {% for name, score in cards %}
+        <div class="gc">
+          <span class="gc-name">{{ name }}</span>
+          <span class="gc-score">{{ score }}</span>
+        </div>
+        {% else %}
+        <p class="grade-hint">本次成绩没有科目分数</p>
+        {% endfor %}
+      </div>
+
+      <p class="grade-hint" style="margin-top:16px">以上仅显示你的成绩</p>
+    </div>
+  </div>
+</div>
+{% endblock %}

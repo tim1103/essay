@@ -1,0 +1,15 @@
+{% extends "student/base.html" %}
+{% from "_icons.html" import compass %}
+{% block title %}{{ title }}{% endblock %}
+{% block body_class %}page-blocked{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="login-card compact blocked-card">
+    <div class="state-icon">{{ compass(44) }}</div>
+    <h1>{{ title }}</h1>
+    <p class="sub">{{ message }}</p>
+    <a class="btn-primary" href="{{ url_for('student.home') if student else url_for('auth.login') }}">返回</a>
+  </div>
+</div>
+{% endblock %}

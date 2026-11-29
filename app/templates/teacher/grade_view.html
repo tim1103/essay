@@ -1,0 +1,55 @@
+{% extends "teacher/base.html" %}
+{% block title %}{{ g.title }} · 成绩查看{% endblock %}
+{% block page_title %}成绩查看{% endblock %}
+{% block crumb %}{{ g.title }} · 全部成绩行（学生端仅见本人行）{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="toolbar">
+    <a class="btn sm" href="{{ url_for('teacher.grades') }}">← 返回成绩下发</a>
+    <span class="grow"></span>
+    <span class="hint-text">
+      {{ matched }} / {{ total }} 行已绑定 · {{ scope_label.get(g.scope_type, g.scope_type) }} · {{ opened }} 人已查看
+    </span>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th style="width:56px">行号</th>
+          <th style="width:150px">匹配学生</th>
+          {% for h in header %}<th>{{ h }}</th>{% endfor %}
+          <th style="width:110px">状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for it in items %}
+        <tr class="{% if not it.student_id %}muted{% endif %}">
+          <td>{{ loop.index }}</td>
+          <td>
+            {% if it.student_id %}
+            <b>{{ it.stu_name or it.raw_name or it.student_id }}</b>
+            {% if it.stu_class %}<span class="hint-text">{{ it.stu_class }}</span>{% endif %}
+            {% else %}
+            <span class="hint-text">{{ it.raw_name or '未匹配' }}</span>
+            {% endif %}
+          </td>
+          {% for c in it.cells %}<td>{{ c }}</td>{% endfor %}
+          <td>
+            {% if it.student_id %}<span class="badge green">已发布</span>
+            {% else %}<span class="badge gray">已跳过</span>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="{{ header|length + 3 }}" class="empty-row">本次成绩没有数据行</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<p class="hint-text" style="margin-top:10px">
+  未匹配 / 同名冲突的行发布时自动跳过，学生不会看到；已绑定的行按学生本人可见。
+</p>
+{% endblock %}

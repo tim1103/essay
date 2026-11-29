@@ -1,0 +1,226 @@
+{% extends "student/base.html" %}
+{% from "_icons.html" import folder, search, lock, doc, chart, pen, clock %}
+{% block title %}我的报告{% endblock %}
+{% block body_class %}page-home{% endblock %}
+
+{% macro tab_url(t, extra=None) -%}
+{{ url_for('student.home', tab=t, q=q or None, sort=('asc' if sort=='asc' else None), unread=('1' if unread_only else None), folder=(folder_id if folder_id else None)) }}
+{%- endmacro %}
+
+{% block content %}
+<div class="app">
+  <header class="topbar {% if ann %}has-ann{% endif %}">
+    <div class="brand-row">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">学情中心</span>
+      </div>
+      <div class="brand-right">
+        <span class="who">{{ student.name }} · {{ student.class_name or '未分班' }}</span>
+        <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button type="submit" class="link-btn">退出</button>
+        </form>
+      </div>
+    </div>
+
+    {% if ann or (unread_show and total_unread > 0) %}
+    <div class="notice-stack">
+      {% if ann %}
+      <button type="button" class="notice-row ann-row" id="ann-toggle" aria-expanded="false">
+        <span class="notice-tag">公告</span>
+        <span class="notice-text">{{ ann }}</span>
+        <span class="notice-more">展开</span>
+      </button>
+      <div class="ann-panel" id="ann-panel" hidden>
+        <p>{{ ann }}</p>
+      </div>
+      {% endif %}
+      {% if unread_show and total_unread > 0 %}
+      <a class="notice-row unread-row"
+         href="{{ url_for('student.home', tab='all', unread=1) }}">
+        <span class="dot-red"></span>
+        <span class="notice-text">有 <strong>{{ total_unread }}</strong> 份新内容未读</span>
+        <span class="notice-more">去看看 ›</span>
+      </a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </header>
+
+  <nav class="tabs">
+    {% for t in tabs %}
+      {% if t[0] != 'grades' or grades_show %}
+        {% if t[0] != 'fav' or favorites_show %}
+        <a class="tab {% if tab == t[0] %}active{% endif %}" href="{{ tab_url(t[0]) }}">
+          {{ t[1] }}
+          {% if t[0] == 'fav' and tab_counts.fav %}
+          <span class="tab-count">{{ tab_counts.fav }}</span>
+          {% endif %}
+        </a>
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+  </nav>
+
+  {% if not list_enabled and tab != 'grades' %}
+  <main class="placeholder-wrap">
+    <div class="placeholder-card">
+      <div class="ph-icon">{{ clock(40) }}</div>
+      <h2>教师暂未开放</h2>
+      <p>资料列表暂未开放，请稍后再来看看。</p>
+    </div>
+  </main>
+  {% else %}
+
+  <div class="toolbar">
+    {% if eff.search_show and tab != 'grades' %}
+    <form class="search" method="get" action="{{ url_for('student.home') }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      {% if folder_id %}<input type="hidden" name="folder" value="{{ folder_id }}">{% endif %}
+      {% if sort == 'asc' %}<input type="hidden" name="sort" value="asc">{% endif %}
+      <input type="search" name="q" value="{{ q }}" placeholder="搜索文件名 / 纯文本标题"
+             autocomplete="off" enterkeyhint="search">
+      <button type="submit" aria-label="搜索">{{ search(18) }}</button>
+    </form>
+    {% else %}<div class="search-spacer"></div>{% endif %}
+
+    {% if eff.sort_show and tab != 'grades' %}
+    <a class="sort-btn" href="{{ url_for('student.home', tab=tab, q=q or None, folder=(folder_id if folder_id else None), unread=('1' if unread_only else None), sort=('desc' if sort=='asc' else 'asc')) }}">
+      {% if sort == 'asc' %}日期 ↑{% else %}日期 ↓{% endif %}
+    </a>
+    {% endif %}
+  </div>
+
+  {% if tab == 'all' or unread_only %}
+  <div class="filterbar">
+    <span class="chip">{% if unread_only %}只看未读{% else %}全部内容{% endif %}</span>
+    {% if unread_only %}
+    <a class="chip-clear" href="{{ url_for('student.home', tab=tab, q=q or None) }}">清除筛选</a>
+    {% elif tab == 'all' %}
+    <a class="chip-clear" href="{{ url_for('student.home', tab='mine') }}">回到我的报告</a>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if eff.folders_show and tab in ('overview', 'mine', 'class', 'all') and (crumbs or subfolders) %}
+  <div class="crumbs">
+    <a href="{{ url_for('student.home', tab=tab, q=q or None, sort=sort) }}">全部文件</a>
+    {% for c in crumbs %}
+      <span class="sep">/</span>
+      <a href="{{ url_for('student.home', tab=tab, q=q or None, folder=c.id, sort=sort) }}">{{ c.name }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <main class="list" id="list">
+    {# 成绩区：成绩 tab 常显；总览与“去看看”（tab=all + 只看未读）也要渲染成绩，
+       否则红点计入的新成绩在这些入口完全看不到。 #}
+    {% set grouped = (tab == 'overview') or (tab == 'all' and unread_only) %}
+    {% set overview_empty = (tab == 'overview' and not items and not subfolders and not grades) %}
+    {% set show_grades = (tab == 'grades') or (tab == 'overview' and grades_show and grades) or (tab == 'all' and unread_only and grades_show) %}
+    {% if show_grades %}
+      {% if grouped %}
+      <div class="list-group-label">成绩</div>
+      {% endif %}
+      {% if not grades %}
+      <div class="empty">
+        <div class="empty-art">{{ chart(44) }}</div>
+        <p>还没有成绩记录，老师发布后会出现在这里</p>
+      </div>
+      {% else %}
+        {% for g in grades %}
+        <div class="row">
+          <a class="row-main" href="{{ url_for('student.grade_detail', gid=g.id) }}">
+            <span class="fmt-badge fmt-grade">成绩</span>
+            <span class="row-body">
+              <span class="row-title">{{ g.title }}</span>
+              <span class="row-meta">{{ g.sent_at|dt('%Y-%m-%d %H:%M') }}</span>
+            </span>
+            <span class="row-state">
+              {% if g.unread %}<span class="dot-red"></span>{% else %}<span class="tick">✓</span>{% endif %}
+            </span>
+          </a>
+        </div>
+        {% endfor %}
+      {% endif %}
+    {% endif %}
+    {% if not (tab == 'grades') %}
+      {% if eff.folders_show and tab in ('overview', 'mine', 'class', 'all') %}
+        {% for f in subfolders if f.count > 0 %}
+        <div class="row folder-row">
+          <a class="row-main" href="{{ url_for('student.home', tab=tab, q=q or None, folder=f.id, sort=sort) }}">
+            <span class="folder-icon">{{ folder(22) }}</span>
+            <span class="row-body">
+              <span class="row-title">{{ f.name }}</span>
+              <span class="row-meta">文件夹 · {{ f.count }} 项</span>
+            </span>
+            <span class="chev">›</span>
+          </a>
+        </div>
+        {% endfor %}
+      {% endif %}
+
+      {% if grouped and items %}
+      <div class="list-group-label">文件</div>
+      {% endif %}
+      {% if not items and not subfolders and (not grouped or overview_empty) %}
+      <div class="empty">
+        <div class="empty-art">{{ pen(44) }}</div>
+        {% if overview_empty %}
+        <p>还没有内容，老师发布后会出现在这里</p>
+        {% elif q %}
+        <p>没有找到“{{ q }}”相关的内容</p>
+        {% elif tab == 'fav' %}
+        <p>还没有收藏，点右侧星标即可收藏</p>
+        {% elif tab == 'mine' %}
+        <p>还没有新报告，老师发布后会出现在这里</p>
+        {% else %}
+        <p>班级资料还是空的，老师发布后会出现在这里</p>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% for it in items %}
+      <div class="row {% if not it.openable %}gray{% endif %}" data-id="{{ it.id }}">
+        {% if it.openable %}
+        <a class="row-main" href="{{ url_for('student.view', file_id=it.id) }}">
+        {% else %}
+        <a class="row-main blocked" href="#" data-blocked="{{ it.reason_text }}">
+        {% endif %}
+          <span class="fmt-badge fmt-{{ it.fmt_key }}">{{ fmt_label.get(it.fmt_key, '文件') }}</span>
+          <span class="row-body">
+            <span class="row-title">{{ it.title }}</span>
+            <span class="row-meta">
+              {{ it.sent_at|dt('%Y-%m-%d') }}
+              {% if it.is_my_report %}· 我的报告{% endif %}
+              {% if it.kind == 'note' %}· 纯文本{% endif %}
+              {% if not it.openable %}· {{ it.reason_text }}{% endif %}
+            </span>
+          </span>
+          <span class="row-state">
+            {% if not it.openable %}
+              <span class="lock">{{ lock(16) }}</span>
+            {% elif it.unread %}
+              <span class="dot-red" title="未读"></span>
+            {% else %}
+              <span class="tick" title="已读">✓</span>
+            {% endif %}
+          </span>
+        </a>
+        {% if favorites_show %}
+        <button class="star {% if it.favorited %}on{% endif %}" type="button"
+                data-fav="{{ it.id }}" data-on="{{ '1' if it.favorited else '0' }}"
+                aria-label="收藏">{% if it.favorited %}★{% else %}☆{% endif %}</button>
+        {% endif %}
+      </div>
+      {% endfor %}
+    {% endif %}
+  </main>
+  {% endif %}
+</div>
+
+<script type="application/json" id="page-data">
+{"csrf": {{ csrf_token|tojson }}, "unread": {{ total_unread }}, "tab": {{ tab|tojson }}}
+</script>
+{% endblock %}

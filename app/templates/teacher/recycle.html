@@ -1,0 +1,52 @@
+{% extends "teacher/base.html" %}
+{% block title %}回收站{% endblock %}
+{% block page_title %}回收站{% endblock %}
+{% block crumb %}不可还原 · 永久保留直至手动清空 · 删除后统计记录仍保留{% endblock %}
+
+{% block content %}
+<div class="card danger-zone">
+  <div class="toolbar">
+    <div>
+      <div class="key-name">回收站共 {{ rows|length }} 个文件，占用 {{ total_size }}</div>
+      <div class="hint-text">回收站不支持还原。教师可查看与下载原文件；清空后物理删除且无法恢复。</div>
+    </div>
+    <span class="grow"></span>
+    <button class="btn danger" id="btn-empty"
+            data-api="POST" data-url="/api/recycle-bin/empty"
+            data-confirm="清空回收站::将物理删除回收站内全部 {{ rows|length }} 个文件（约 {{ total_size }}），释放磁盘空间。::统计记录会保留（使用标题/班级快照），但文件与预览产物不可恢复。::永久删除">
+      清空回收站
+    </button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>原文件名</th>
+          <th style="width:110px">格式</th>
+          <th style="width:100px">大小</th>
+          <th style="width:160px">删除时间</th>
+          <th style="width:140px">原文件夹</th>
+          <th style="width:100px">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for f in rows %}
+        <tr>
+          <td class="ellipsis">{{ f.orig_name or f.title }}</td>
+          <td><span class="badge blue">{{ fmt_label.get(f.fmt_key, f.fmt_key) }}</span></td>
+          <td>{{ f.size|fsize }}</td>
+          <td class="nowrap">{{ f.deleted_at|dt }}</td>
+          <td>{{ f.folder_snapshot or folder_names.get(f.folder_id, '—') }}</td>
+          <td><a class="btn sm" href="{{ url_for('teacher.download', file_id=f.id) }}">下载</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-row">回收站是空的</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

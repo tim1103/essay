@@ -1,0 +1,39 @@
+{% extends "teacher/base.html" %}
+{% block title %}公告{% endblock %}
+{% block page_title %}公告{% endblock %}
+{% block crumb %}学生端顶部提示条第一行；纯文本，只保留最新一条，可停用{% endblock %}
+
+{% block content %}
+<div class="card">
+  <form data-form-api="/api/announcement" data-method="PUT">
+    <label class="field">
+      <span>公告内容（纯文本，最多 2000 字）</span>
+      <textarea class="input" name="content" style="min-height:180px" placeholder="例如：本周五下午统一交作文本，注意书写规范。">{{ ann.content if ann else '' }}</textarea>
+    </label>
+    <label class="switch" style="display:inline-flex;margin-bottom:12px">
+      <input type="checkbox" name="enabled" {% if not ann or ann.enabled %}checked{% endif %}>
+      在学生端显示公告行
+    </label>
+    <div class="toolbar" style="margin:0">
+      <button class="btn primary" type="submit">保存公告</button>
+      <span class="hint-text">
+        {% if ann and ann.updated_at %}上次更新：{{ ann.updated_at }}{% else %}尚未发布过公告{% endif %}
+      </span>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>预览效果</h2><span class="hint">960×543 平板上的第一行提示条</span></div>
+  {% set ann_text = (ann.content if ann else '') or '' %}
+  {% if ann_text and (not ann or ann.enabled) %}
+  <div class="ann-preview">
+    <span class="notice-tag">公告</span>
+    <span class="ann-preview-text">{{ ann_text }}</span>
+    <span class="ann-preview-more">展开</span>
+  </div>
+  {% else %}
+  <p class="hint-text">{% if ann_text %}公告行已停用，{% endif %}学生端不显示公告行（不占用顶部空间）。</p>
+  {% endif %}
+</div>
+{% endblock %}

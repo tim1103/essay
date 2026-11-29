@@ -1,0 +1,194 @@
+{% extends "teacher/base.html" %}
+{% block title %}仪表盘{% endblock %}
+{% block page_title %}仪表盘{% endblock %}
+{% block crumb %}{{ now[:16] }} · 内网 · 单教师{% endblock %}
+
+{% block content %}
+<!-- 顶部 KPI：3 列（12 栅格） -->
+<div class="dash-grid">
+  <div class="stat span-4">
+    <div class="label">今日发布</div>
+    <div class="value">{{ stats.today }}<small>份</small></div>
+    <div class="foot">累计 {{ stats.files }} 份文件 · {{ stats.notes }} 篇纯文本 · {{ stats.grades }} 次成绩</div>
+  </div>
+  <div class="stat span-4 {% if unread_students %}warn{% endif %}">
+    <div class="label">有未读内容的学生</div>
+    <div class="value">{{ unread_students }}<small>人</small></div>
+    <div class="foot">在册 {{ stats.students }} 人 · 今日打开 {{ stats.views_today }} 次</div>
+  </div>
+  <div class="stat span-4 {% if disk.used_pct > 85 %}warn{% elif disk.used_pct < 60 %}ok{% endif %}">
+    <div class="label">数据盘剩余</div>
+    <div class="value">{{ disk.free }}</div>
+    <div class="foot">总 {{ disk.total }} · 已用 {{ disk.used_pct }}% · 不做备份（风险已知悉）</div>
+  </div>
+</div>
+
+<!-- 主图 8 列 + 告警 4 列 -->
+<div class="dash-grid">
+  <div class="card span-8">
+    <div class="card-title">
+      <h2>近 14 天发布与打开</h2>
+      <div class="chart-legend">
+        <span><i style="background:var(--accent)"></i>发布 {{ chart.total_pub }}</span>
+        <span><i style="background:var(--success)"></i>打开 {{ chart.total_open }}</span>
+        <span><i style="background:var(--accent-line)"></i>纵轴上限 {{ chart.peak }}</span>
+      </div>
+    </div>
+    {% if chart.total_pub or chart.total_open %}
+    <div class="chart-box">
+      <svg viewBox="0 0 {{ chart.w }} {{ chart.h }}" preserveAspectRatio="xMidYMid meet" role="img"
+           aria-label="近 14 天发布与打开趋势">
+        <defs>
+          <linearGradient id="gPub" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#0B7285" stop-opacity=".26"/>
+            <stop offset="100%" stop-color="#1B7F45" stop-opacity=".02"/>
+          </linearGradient>
+        </defs>
+        {% for g in chart.grid %}
+        <line x1="{{ chart.x0 }}" y1="{{ g.y }}" x2="{{ chart.x1 }}" y2="{{ g.y }}"
+              stroke="#DDE2E9" stroke-width="1" {% if not loop.last %}stroke-dasharray="3 5"{% endif %}/>
+        <text x="{{ chart.x0 - 8 }}" y="{{ g.y + 4 }}" text-anchor="end" fill="#6F7783"
+              font-size="11" font-family="monospace">{{ g.v }}</text>
+        {% endfor %}
+        <polygon points="{{ chart.pub_area }}" fill="url(#gPub)"/>
+        <polyline points="{{ chart.pub_line }}" fill="none" stroke="#0B7285" stroke-width="2.5"
+                  stroke-linejoin="round" stroke-linecap="round"/>
+        <polyline points="{{ chart.open_line }}" fill="none" stroke="#1B7F45" stroke-width="2"
+                  stroke-dasharray="6 4" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="{{ chart.last_pub[0] }}" cy="{{ chart.last_pub[1] }}" r="3.5" fill="#0B7285"/>
+        <circle cx="{{ chart.last_open[0] }}" cy="{{ chart.last_open[1] }}" r="3.5" fill="#1B7F45"/>
+      </svg>
+      <div class="chart-x">
+        {% for t in chart.ticks %}<span>{{ t.label }}</span>{% endfor %}
+      </div>
+    </div>
+    {% else %}
+    <p class="chart-empty">最近 14 天还没有发布或打开记录。</p>
+    {% endif %}
+  </div>
+
+  <div class="card span-4">
+    <div class="card-title">
+      <h2>需要处理</h2>
+      <span class="hint">共 {{ alerts|length }} 项</span>
+    </div>
+    {% if alerts %}
+    <div class="alert-list">
+      {% for a in alerts %}
+      <div class="alert-item {% if a.level == 'danger' %}danger{% else %}warn{% endif %}">
+        <div class="ai-body">
+          <b>{{ a.title }}</b>
+          <span>{{ a.desc }}</span>
+        </div>
+        <a class="btn sm" href="{{ a.href }}">{{ a.link }}</a>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="alert-ok">
+      <span>运行正常，没有待处理事项。</span>
+    </div>
+    {% endif %}
+
+    <div class="panel-title" style="margin-top:20px">转换队列</div>
+    <div class="alert-list">
+      <div class="alert-item {% if stats.convert_failed %}danger{% elif stats.convert_pending %}info{% else %}info{% endif %}">
+        <div class="ai-body">
+          <b>{{ stats.convert_pending }} 个转换中</b>
+          <span>{% if stats.convert_failed %}{{ stats.convert_failed }} 个失败需重试{% else %}暂无失败任务{% endif %}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 转换失败 / 外部登录失败 -->
+<div class="dash-grid">
+  <div class="card span-6">
+    <div class="card-title">
+      <h2>转换失败（需处理）</h2>
+      <span class="hint">Word / PPT 转 PDF 失败可重试</span>
+    </div>
+    {% if failed_files %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>文件</th><th>原因</th><th style="width:88px">操作</th></tr></thead>
+        <tbody>
+          {% for f in failed_files %}
+          <tr>
+            <td class="ellipsis">{{ f.title }}</td>
+            <td class="ellipsis" style="color:var(--danger)">{{ f.preview_error or '未知错误' }}</td>
+            <td>
+              <button class="btn sm" data-api="POST" data-url="/api/files/{{ f.id }}/retry-convert"
+                      data-toast="已重新加入转换队列">重试</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="hint-text">暂无失败任务。若装好 LibreOffice 并配置 soffice_path，Word/PPT/Excel 会自动生成预览。</p>
+    {% endif %}
+  </div>
+
+  <div class="card span-6">
+    <div class="card-title">
+      <h2>最近外部登录失败</h2>
+      <a class="btn sm" href="{{ url_for('teacher.sso_logs') }}">全部日志</a>
+    </div>
+    {% if recent_fail %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>时间</th><th>学号</th><th>原因</th></tr></thead>
+        <tbody>
+          {% for r in recent_fail %}
+          <tr>
+            <td class="nowrap mono">{{ r.ts[5:16] }}</td>
+            <td class="mono">{{ r.sid or '-' }}</td>
+            <td><span class="badge red">{{ r.reason }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="hint-text">暂无失败记录。</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>快捷入口</h2></div>
+  <div class="toolbar" style="margin:0">
+    <a class="btn primary" href="{{ url_for('teacher.upload') }}">上传文件</a>
+    <a class="btn" href="{{ url_for('teacher.grades_new') }}">发布成绩</a>
+    <a class="btn" href="{{ url_for('teacher.notes') }}">写纯文本</a>
+    <a class="btn" href="{{ url_for('teacher.stats_page') }}">查看统计</a>
+    <a class="btn" href="{{ url_for('teacher.controls') }}">功能管控</a>
+    <a class="btn" href="{{ url_for('teacher.recycle') }}">回收站（{{ stats.recycle }}）</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>最近操作</h2><span class="hint">全量审计可在「设置」查看</span></div>
+  {% if recent_audit %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th style="width:150px">时间</th><th style="width:170px">操作</th><th>详情</th></tr></thead>
+      <tbody>
+        {% for a in recent_audit %}
+        <tr>
+          <td class="nowrap mono">{{ a.ts[5:16] }}</td>
+          <td><span class="badge blue" title="{{ a.action }}">{{ a.action|action }}</span></td>
+          <td class="ellipsis">{{ a.detail }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="hint-text">暂无操作记录。</p>
+  {% endif %}
+</div>
+{% endblock %}

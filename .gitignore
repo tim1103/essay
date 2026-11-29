@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+env/
+config.ini
+data/db/
+data/files/
+data/preview/
+data/tmp/
+logs/*.log
+*.sqlite3
+.DS_Store

@@ -1,0 +1,50 @@
+{% extends "teacher/base.html" %}
+{% from "_icons.html" import folder %}
+{% block title %}文件夹{% endblock %}
+{% block page_title %}文件夹{% endblock %}
+{% block crumb %}支持多级嵌套；文件夹只是组织方式，不改变权限{% endblock %}
+
+{% block content %}
+<div class="grid cols-2">
+  <div class="card">
+    <div class="card-title"><h2>新建文件夹</h2><span class="hint">可指定上级实现多级嵌套</span></div>
+    <div class="toolbar" style="margin:0">
+      <input class="input" id="folder-name" placeholder="文件夹名称" style="width:200px">
+      <select class="input" id="folder-parent" style="width:220px">
+        <option value="">（根目录）</option>
+        {% for f in flat %}
+        <option value="{{ f.id }}">{{ '　' * f.depth }}{{ f.name }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn primary" id="btn-create-folder">创建</button>
+    </div>
+    <p class="hint-text" style="margin-top:10px">提示：上传 ZIP 时，压缩包内的子文件夹会自动映射为对应的多级文件夹（同名合并）。</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><h2>文件夹结构</h2><span class="hint">共 {{ flat|length }} 个</span></div>
+    {% if tree %}
+    <ul class="tree-list" id="folder-tree">
+      {% for f in flat %}
+      <li data-fid="{{ f.id }}" data-name="{{ f.name }}">
+        <div class="node" style="padding-left: {{ 8 + f.depth * 20 }}px">
+          <span class="folder-ico">{{ folder(18) }}</span>
+          <span class="key-name">{{ f.name }}</span>
+          <span class="count">{{ f.file_count }} 个文件</span>
+          <span class="grow" style="flex:1"></span>
+          <button class="btn sm" data-act="rename">重命名</button>
+          <button class="btn sm danger" data-act="del">删除</button>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="hint-text">还没有文件夹。也可以在上传页直接选择或新建。</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/folders.js') }}?v={{ app_version }}"></script>
+{% endblock %}

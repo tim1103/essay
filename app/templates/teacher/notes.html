@@ -1,0 +1,72 @@
+{% extends "teacher/base.html" %}
+{% block title %}纯文本{% endblock %}
+{% block page_title %}纯文本{% endblock %}
+{% block crumb %}纯文本 = 教师在平台直接撰写的内容（标题 + 正文），学生在线阅读；与 TXT 文件是两个独立开关{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="toolbar">
+    <span class="hint-text">纯文本发布后仍可编辑，修改立即生效。</span>
+    <span class="grow"></span>
+    <button class="btn primary" id="btn-new-note">写纯文本</button>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data" id="note-table">
+      <thead>
+        <tr>
+          <th>标题</th>
+          <th style="width:170px">权限</th>
+          <th style="width:132px">发布时间</th>
+          <th style="width:90px">状态</th>
+          <th style="width:200px">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for n in rows %}
+        <tr data-id="{{ n.id }}" data-title="{{ n.title }}" data-scope="{{ n.scope_type }}"
+            data-body="{{ n.note_body or '' }}" data-folder="{{ n.folder_id or '' }}">
+          <td>
+            <div class="ellipsis">{{ n.title }}</div>
+            <div class="hint-text ellipsis">{{ (n.note_body or '')[:60] }}</div>
+          </td>
+          <td>{{ scope_label.get(n.scope_type, n.scope_type) }}</td>
+          <td class="nowrap">{{ n.sent_at|dt }}</td>
+          <td>
+            {% if n.status == 'published' %}<span class="badge green">已发布</span>
+            {% elif n.status == 'withdrawn' %}<span class="badge red">已撤回</span>
+            {% else %}<span class="badge gray">已删除</span>{% endif %}
+          </td>
+          <td>
+            <div class="row-actions">
+              <button class="btn sm" data-edit>编辑</button>
+              {% if n.status == 'published' %}
+              <button class="btn sm" data-api="POST" data-url="/api/files/{{ n.id }}/withdraw"
+                      data-confirm="撤回纯文本::撤回后学生不可见，无法再次发布，需重新撰写。::请确认。::撤回">撤回</button>
+              {% endif %}
+              <button class="btn sm danger" data-api="POST" data-url="/api/notes/{{ n.id }}"
+                      data-method="DELETE"
+                      data-confirm="删除纯文本::删除后进入回收站，学生不可见（不可还原）。::请确认。::删除">删除</button>
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty-row">还没有纯文本，点击右上角“写纯文本”开始</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script type="application/json" id="notes-data">
+{
+  "classes": {{ classes|tojson }},
+  "students": [{% for s in students %}{"id": {{ s.id|tojson }}, "name": {{ s.name|tojson }}, "class_name": {{ s.class_name|tojson }}}{% if not loop.last %},{% endif %}{% endfor %}],
+  "folders": [{% for f in flat %}{"id": {{ f.id }}, "name": {{ (('　' * f.depth) + f.name)|tojson }}}{% if not loop.last %},{% endif %}{% endfor %}]
+}
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/notes.js') }}?v={{ app_version }}"></script>
+{% endblock %}

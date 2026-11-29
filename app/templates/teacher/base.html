@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F1F3F7">
+<meta name="color-scheme" content="light">
+<meta name="app-base" content="{{ app_base }}">
+<title>{% block title %}教师端{% endblock %} · 学情中心</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+<script src="{{ url_for('static', filename='js/base-path.js') }}?v={{ app_version }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}?v={{ app_version }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/teacher.css') }}?v={{ app_version }}">
+</head>
+<body class="page-teacher">
+<div class="t-shell">
+  <aside class="t-side">
+    <div class="t-logo">
+      <strong>学情中心</strong>
+      <span>教师管理端 v{{ app_version }}</span>
+    </div>
+    <nav class="t-nav">
+      {% for key, label, href in teacher_nav %}
+      <a class="{% if active == key %}active{% endif %}" href="{{ href }}">{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <div class="t-side-foot">内网部署 · 单教师账号</div>
+  </aside>
+
+  <div class="t-main">
+    <header class="t-top">
+      <div>
+        <h1>{% block page_title %}仪表盘{% endblock %}</h1>
+        <div class="crumb">{% block crumb %}{% endblock %}</div>
+      </div>
+      <div class="t-top-right">
+        <span>{{ teacher.username }}</span>
+        <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button class="btn sm" type="submit">退出</button>
+        </form>
+      </div>
+    </header>
+
+    <section class="t-content">
+      {% block content %}{% endblock %}
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="application/json" id="t-data">{"csrf": {{ csrf_token|tojson }}}</script>
+<script src="{{ url_for('static', filename='js/teacher.js') }}?v={{ app_version }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

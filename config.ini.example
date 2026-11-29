@@ -1,0 +1,59 @@
+; 作文批改报告平台 · 配置文件
+; 复制为 config.ini 后按实际情况修改；修改后需重启服务。
+; 注意：secret_key / sso_secret 请改成足够长的随机串（首次留空时程序会临时生成，重启后会变，导致会话失效）。
+
+[server]
+; 监听地址：0.0.0.0 = 所有网卡（局域网可访问）；填具体 IP（如 192.168.1.10）= 只监听该网卡；
+; 127.0.0.1 = 只允许本机（前面挂 Nginx 反代时用）。改完需重启服务。
+host = 0.0.0.0
+; 端口被占用就换一个（如 8080），记得同步放行防火墙。改完需重启服务。
+port = 8000
+; 子路径部署：留空 = 根路径（http://IP:8000/）；
+; 填 /battle = 挂在 http://IP:8792/battle/ 下（同一台机器还能跑别的根路径应用）。
+; 改动后所有访问地址都要带这个前缀，不带前缀的会被自动 302 过去。
+base_path =
+
+[storage]
+; 数据根目录（原文件 / 预览产物 / 暂存 / 数据库都在这里）
+; Windows 示例：D:\EssayPlatform\data
+data_dir = ./data
+
+[security]
+secret_key = change-me-to-a-long-random-string
+; 外部跳转登录（SSO）共享密钥，需与教学平台一致
+sso_secret = change-me-too
+; 长期登录天数（平板一人一台，保持登录）
+session_days = 30
+; 登录失败锁定
+login_max_fail = 5
+login_lock_seconds = 60
+
+[limits]
+; 单位 MB
+max_file_mb = 50
+max_audio_mb = 500
+max_video_mb = 1024
+max_zip_mb = 1024
+; ZIP 解压总大小上限（MB）
+zip_max_total_mb = 2048
+zip_max_entries = 2000
+
+[upload]
+; 上传会话暂存有效期（小时），超时由后台任务清理
+session_ttl_hours = 2
+
+[convert]
+; LibreOffice 可执行文件路径（Word/PPT/Excel 转 PDF 用）。Windows 默认：
+; soffice_path = C:\Program Files\LibreOffice\program\soffice.exe
+soffice_path = soffice
+; ffmpeg 可执行文件路径（视频 H.265 自动转 H.264 用）。
+; Windows 示例：ffmpeg_path = C:\ffmpeg\bin\ffmpeg.exe
+; 填 ffmpeg 即要求其位于系统 PATH 中；不装 ffmpeg 时视频不转码、按原文件播放，其余功能不受影响。
+ffmpeg_path = ffmpeg
+; ffprobe 可执行文件路径（探测视频编码用，一般与 ffmpeg 同目录）。
+ffprobe_path = ffprobe
+; 并发转换线程数
+workers = 2
+; 单任务超时（秒）与失败重试次数。视频转码较慢，超大视频可酌情调大 timeout_seconds。
+timeout_seconds = 120
+retry = 1

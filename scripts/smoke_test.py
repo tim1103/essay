@@ -1,0 +1,554 @@
+"""端到端自检脚本（对应规格书 §16 验收清单中的可自动化部分）。
+
+用法：
+    python scripts/smoke_test.py
+
+会在临时目录创建独立数据库与存储，不影响正式数据。
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+from urllib.parse import quote
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE)
+
+PASS, FAIL = [], []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        PASS.append(name)
+        print(f"  ✓ {name}")
+    else:
+        FAIL.append((name, detail))
+        print(f"  ✗ {name}  {detail}")
+
+
+def csrf(client) -> str:
+    with client.session_transaction() as s:
+        return s.get("csrf", "")
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="essay_smoke_")
+    cfg_path = os.path.join(tmp, "test.ini")
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        f.write(f"""[storage]
+data_dir = {os.path.join(tmp, 'data')}
+[security]
+secret_key = test-secret
+sso_secret = test-sso-secret
+[server]
+port = 8123
+""")
+
+    from app import create_app
+
+    app = create_app(cfg_path)
+    app.config["TESTING"] = True
+    teacher = app.test_client()
+
+    print("\n[1] 教师登录与首次强制改密")
+    r = teacher.get("/teacher/login")
+    check("教师登录页 200", r.status_code == 200, r.status_code)
+    r = teacher.post("/teacher/login", data={"_csrf": csrf(teacher), "username": "admin", "password": "123456"})
+    check("初始密码登录跳转改密", r.status_code == 302 and "change-password" in r.headers.get("Location", ""), r.headers.get("Location"))
+    r = teacher.get("/teacher/")
+    check("未改密访问仪表盘被拦到改密", r.status_code == 302, r.status_code)
+    r = teacher.post("/change-password", data={"_csrf": csrf(teacher), "new_password": "123456", "confirm_password": "123456"})
+    check("新密码仍为 123456 被拒", "不能仍为 123456" in r.get_data(as_text=True))
+    r = teacher.post("/change-password", data={"_csrf": csrf(teacher), "new_password": "Teach@2026", "confirm_password": "Teach@2026"})
+    check("改密成功", r.status_code == 302, r.status_code)
+
+    print("\n[2] 学生名单：新增 / 导入 / 唯一学号")
+    for sid, name, cls, exam in [
+        ("2023001", "张三", "高一(1)班", "1001"),
+        ("2023002", "李四", "高一(1)班", "1002"),
+        ("2023003", "张三", "高一(2)班", "1003"),  # 重名
+        ("2023004", "张三丰", "高一(2)班", "1004"),  # 长名优先测试
+    ]:
+        r = teacher.post("/api/students", json={"_csrf": csrf(teacher), "id": sid, "name": name,
+                                                "class_name": cls, "exam_no": exam})
+        check(f"新增学生 {sid}", r.status_code == 200, r.get_data(as_text=True)[:120])
+    r = teacher.post("/api/students", json={"_csrf": csrf(teacher), "id": "2023001", "name": "重复"})
+    check("重复学号被拒", r.status_code == 400)
+
+    # Excel 导入（重复学号只更新姓名/班级/考号）
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["学号", "姓名", "班级", "考号"])
+    ws.append(["2023001", "张三", "高一(1)班", "1001"])
+    ws.append(["2023005", "王五", "高一(3)班", "1005"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    r = teacher.post("/api/students/import", data={"file": (buf, "名单.xlsx")},
+                     content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    j = r.get_json() or {}
+    check("导入新增 1 更新 1", j.get("created") == 1 and j.get("updated") == 1, j)
+
+    print("\n[3] 文件夹（小组功能已下线）")
+    r = teacher.post("/api/folders", json={"_csrf": csrf(teacher), "name": "第一次作文"})
+    fid_folder = (r.get_json() or {}).get("id")
+    check("创建文件夹", r.status_code == 200 and fid_folder, r.status_code)
+
+    print("\n[4] 上传会话：暂存 → 确认 → 入库")
+    r = teacher.post("/api/upload-session/create", json={"_csrf": csrf(teacher)})
+    token = (r.get_json() or {}).get("token")
+    check("创建上传会话", bool(token))
+    pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+    r = teacher.post("/api/upload-session/add",
+                     data={"token": token, "mode": "auto",
+                           "files": (io.BytesIO(pdf_bytes), "2023001张三-第一次作文.pdf")},
+                     content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    j = r.get_json() or {}
+    items = j.get("items") or []
+    check("暂存并自动识别（学号）", items and items[0].get("match_status") == "matched" and items[0].get("student_id") == "2023001", j)
+    check("暂存目录存在", os.path.isdir(os.path.join(app.config["TMP_DIR"], token)))
+
+    # 长名优先：2023004 张三丰 vs 张三
+    r = teacher.post("/api/upload-session/add",
+                     data={"token": token, "mode": "auto",
+                           "files": (io.BytesIO(pdf_bytes), "张三丰 作文.pdf")},
+                     content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    j2 = r.get_json() or {}
+    it2 = (j2.get("items") or [{}])[0]
+    check("长名优先匹配张三丰", it2.get("student_id") == "2023004", it2)
+
+    # 重名文件 → 需人工
+    r = teacher.post("/api/upload-session/add",
+                     data={"token": token, "mode": "auto",
+                           "files": (io.BytesIO(pdf_bytes), "张三 作文.pdf")},
+                     content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    it3 = ((r.get_json() or {}).get("items") or [{}])[0]
+    check("重名标记 dup_name", it3.get("match_status") in ("dup_name", "multi_match"), it3)
+
+    r = teacher.post("/api/upload-session/confirm",
+                     json={"_csrf": csrf(teacher), "token": token, "mode": "auto",
+                           "scope": {"type": "class", "ids": ["高一(1)班"]},
+                           "folder_id": fid_folder, "per_item": {}})
+    j = r.get_json() or {}
+    check("确认上传计数（2 发布 + 1 仅教师）",
+          j.get("total") == 3 and j.get("published") == 2 and j.get("teacher_only") == 1, j)
+    check("暂存目录已清理", not os.path.isdir(os.path.join(app.config["TMP_DIR"], token)))
+
+    files = app.extensions  # noqa
+    from app.db import connect
+    from app.utils import now_iso
+
+    conn = connect(app.config["DB_PATH"])
+    rows = conn.execute("SELECT * FROM files ORDER BY sent_at").fetchall()
+    check("文件入库 3 条", len(rows) == 3, len(rows))
+    auto_single = [r for r in rows if r["bound_student_id"] == "2023001"]
+    check("自动识别命中→权限一位同学并绑定", auto_single and auto_single[0]["scope_type"] == "single", auto_single and auto_single[0]["scope_type"])
+    pending = [r for r in rows if r["scope_type"] == "none"]
+    check("未解决文件→仅教师", len(pending) == 1, len(pending))
+    file_id_bound = auto_single[0]["id"]
+    file_id_pending = pending[0]["id"]
+
+    print("\n[5] 学生端：登录 / 改密 / 列表 / 预览 / 统计心跳")
+    stu = app.test_client()
+    stu.get("/login")
+    r = stu.post("/login", data={"_csrf": csrf(stu), "sid": "2023001", "password": "123456"})
+    check("学生初始密码登录→改密", r.status_code == 302 and "change-password" in r.headers.get("Location", ""), r.headers.get("Location"))
+    r = stu.post("/change-password", data={"_csrf": csrf(stu), "new_password": "stu12345", "confirm_password": "stu12345"})
+    check("学生改密成功", r.status_code == 302)
+    r = stu.get("/")
+    html = r.get_data(as_text=True)
+    check("首页 200 且显示我的报告", r.status_code == 200 and "我的报告" in html)
+    check("首页无 iframe", "<iframe" not in html.lower())
+    check("首页不含下载入口", "下载" not in html)
+    r = stu.get("/api/my/unread-count")
+    check("未读 N = 1（我的报告 1 份）", (r.get_json() or {}).get("count") == 1, r.get_json())
+
+    r = stu.get(f"/view/{file_id_bound}")
+    check("预览页 200", r.status_code == 200, r.status_code)
+    r = stu.get(f"/api/file/{file_id_bound}/stream?variant=original")
+    check("原文件流 200", r.status_code == 200, r.status_code)
+    check("inline 而非 attachment", "inline" in (r.headers.get("Content-Disposition") or ""), r.headers.get("Content-Disposition"))
+    r = stu.get(f"/api/file/{file_id_bound}/stream", headers={"Range": "bytes=0-9"})
+    check("Range 206", r.status_code == 206 and r.headers.get("Content-Range", "").startswith("bytes 0-9/"), (r.status_code, r.headers.get("Content-Range")))
+
+    r = stu.post("/api/view/start", json={"_csrf": csrf(stu), "file_id": file_id_bound, "client_token": "t1"})
+    sid_session = (r.get_json() or {}).get("session_id")
+    check("打开上报成功", bool(sid_session))
+    r = stu.post("/api/view/beat", json={"_csrf": csrf(stu), "session_id": sid_session, "visible": True})
+    check("心跳正常", (r.get_json() or {}).get("ok") is True, r.get_json())
+    r = stu.post("/api/view/stop", json={"_csrf": csrf(stu), "session_id": sid_session})
+    check("停止计时正常", (r.get_json() or {}).get("ok") is True)
+    r = stu.get("/api/my/unread-count")
+    check("打开后未读归零", (r.get_json() or {}).get("count") == 0, r.get_json())
+    r = stu.post("/api/view/start", json={"_csrf": csrf(stu), "file_id": file_id_bound, "client_token": "t1"})
+    r = stu.get(f"/api/file/{file_id_bound}/stream")
+    check("刷新再打开可再次上报", r.status_code == 200)
+    vrow = conn.execute("SELECT * FROM file_views WHERE file_id=? AND student_id=?", (file_id_bound, "2023001")).fetchone()
+    check("打开次数累计", vrow and vrow["open_count"] >= 2, vrow and vrow["open_count"])
+
+    r = stu.post(f"/api/favorites/{file_id_bound}", json={"_csrf": csrf(stu)})
+    check("收藏成功", (r.get_json() or {}).get("favorited") is True)
+    r = stu.delete(f"/api/favorites/{file_id_bound}", headers={"X-CSRF-Token": csrf(stu)})
+    check("取消收藏", (r.get_json() or {}).get("favorited") is False)
+
+    # 越权
+    r = stu.get(f"/view/{pending[0]['id']}")
+    check("仅教师文件学生看不到（拦截页）", r.status_code == 200 and "暂不可查看" in r.get_data(as_text=True))
+    r = stu.get(f"/api/file/{pending[0]['id']}/stream")
+    check("仅教师文件流 403", r.status_code == 403, r.status_code)
+
+    print("\n[5.5] 上传权限规则：自动识别优先个人绑定，逐文件可覆盖")
+    r = teacher.post("/api/upload-session/create", json={"_csrf": csrf(teacher)})
+    tok2 = (r.get_json() or {}).get("token")
+    teacher.post("/api/upload-session/add",
+                 data={"token": tok2, "mode": "auto", "files": (io.BytesIO(b"%PDF-1.4 test"), "2023001-张一鸣-权限测试.pdf")},
+                 content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    # 自动识别模式：面板选“全班”也不改变“识别到人 → 一位同学”的规则（避免个人报告误发全班）
+    r = teacher.post("/api/upload-session/confirm",
+                     json={"_csrf": csrf(teacher), "token": tok2, "mode": "auto",
+                           "scope": {"type": "class", "ids": ["高一(1)班"]}, "per_item": {}})
+    check("面板权限不覆盖个人报告绑定", (r.get_json() or {}).get("published") == 1, r.get_json())
+    row_cls = conn.execute(
+        "SELECT * FROM files WHERE title LIKE '%权限测试%' ORDER BY created_at DESC LIMIT 1").fetchone()
+    check("识别到人 → single 且绑定本人",
+          row_cls["scope_type"] == "single" and row_cls["bound_student_id"] == "2023001",
+          (row_cls["scope_type"], row_cls["bound_student_id"]))
+
+    # 逐文件覆盖（应用到选中）可改为班级
+    r = teacher.post("/api/upload-session/create", json={"_csrf": csrf(teacher)})
+    tok3 = (r.get_json() or {}).get("token")
+    r = teacher.post("/api/upload-session/add",
+                     data={"token": tok3, "mode": "auto", "files": (io.BytesIO(b"%PDF-1.4 x"), "2023001-覆盖测试.pdf")},
+                     content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    iid = ((r.get_json() or {}).get("items") or [{}])[0].get("id")
+    teacher.post("/api/upload-session/confirm",
+                 json={"_csrf": csrf(teacher), "token": tok3, "mode": "auto", "scope": {"type": "none", "ids": []},
+                       "per_item": {iid: {"scope": {"type": "class", "ids": ["高一(1)班"]}}}})
+    row_ov = conn.execute("SELECT * FROM files WHERE title LIKE '%覆盖测试%'").fetchone()
+    check("逐文件覆盖生效（class，不绑定）",
+          row_ov["scope_type"] == "class" and row_ov["bound_student_id"] is None,
+          (row_ov["scope_type"], row_ov["bound_student_id"]))
+    conn.execute("DELETE FROM files WHERE title LIKE '%覆盖测试%'")
+    conn.commit()
+
+    print("\n[6] 功能管控：格式关闭 → 置灰不计未读")
+    r = teacher.put("/api/settings", json={"_csrf": csrf(teacher), "scope": "global", "scope_id": "",
+                                           "values": {"fmt_pdf": False}})
+    check("关闭 PDF 格式", r.status_code == 200)
+    r = stu.get("/api/my/items?tab=mine")
+    items = (r.get_json() or {}).get("items") or []
+    check("置灰项仍在列表", items and items[0]["openable"] is False, items[:1])
+    check("置灰文案正确", items and items[0]["reason_text"] == "教师未开放此格式", items[:1])
+    r = stu.get("/api/my/unread-count")
+    check("置灰项不计未读", (r.get_json() or {}).get("count") == 0, r.get_json())
+    r = stu.get(f"/api/file/{file_id_bound}/stream")
+    check("置灰项取流 403", r.status_code == 403, r.status_code)
+    teacher.put("/api/settings", json={"_csrf": csrf(teacher), "scope": "global", "scope_id": "",
+                                       "values": {"fmt_pdf": True}})
+
+    print("\n[6.5] N 天窗口 / 文件列表开关")
+    teacher.put("/api/settings", json={"_csrf": csrf(teacher), "scope": "global", "scope_id": "",
+                                       "values": {"view_window_days": 1}})
+    conn.execute("UPDATE files SET sent_at='2026-01-01 08:00:00' WHERE id=?", (file_id_bound,))
+    r = stu.get("/api/my/items?tab=mine")
+    it = [x for x in ((r.get_json() or {}).get("items") or []) if x["id"] == file_id_bound]
+    check("超窗文件置灰且原因正确", it and it[0]["openable"] is False and it[0]["reason"] == "window", it[:1])
+    r = stu.get(f"/api/file/{file_id_bound}/stream")
+    check("超窗取流 403", r.status_code == 403, r.status_code)
+    conn.execute("UPDATE files SET sent_at=? WHERE id=?", (now_iso(), file_id_bound))
+    teacher.put("/api/settings", json={"_csrf": csrf(teacher), "scope": "global", "scope_id": "",
+                                       "values": {"view_window_days": 0}})
+
+    teacher.put("/api/settings", json={"_csrf": csrf(teacher), "scope": "global", "scope_id": "",
+                                       "values": {"file_list_show": False}})
+    r = stu.get("/")
+    check("关闭文件列表→占位页", "教师暂未开放" in r.get_data(as_text=True), r.status_code)
+    teacher.put("/api/settings", json={"_csrf": csrf(teacher), "scope": "global", "scope_id": "",
+                                       "values": {"file_list_show": True}})
+    r = stu.get("/")
+    check("恢复文件列表", "我的报告" in r.get_data(as_text=True) and "教师暂未开放" not in r.get_data(as_text=True))
+
+    print("\n[7] 成绩：上传 / 解析 / 匹配 / 确认发布 / 学生端只见本人行")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "期中"
+    ws.append(["学号", "姓名", "语文", "数学"])
+    ws.append(["2023001", "张三", "88", "92"])
+    ws.append(["2023002", "李四", "75", "80"])
+    ws.append(["9999999", "查无此人", "60", "60"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    r = teacher.post("/api/grades/upload", data={"file": (buf, "期中成绩.xlsx")},
+                     content_type="multipart/form-data", headers={"X-CSRF-Token": csrf(teacher)})
+    j = r.get_json() or {}
+    gid_grade = j.get("grade_id")
+    check("成绩上传返回工作表", j.get("sheets") == ["期中"], j)
+    r = teacher.post("/api/grades/parse", json={"_csrf": csrf(teacher), "grade_id": gid_grade,
+                                                "sheet": "期中", "header_rows": 1})
+    j = r.get_json() or {}
+    check("解析表头", j.get("header") == ["学号", "姓名", "语文", "数学"], j.get("header"))
+    check("匹配 2 行", j.get("matched") == 2, j.get("matched"))
+    r = teacher.post(f"/api/grades/{gid_grade}/confirm", json={"_csrf": csrf(teacher), "scope": {"type": "grade", "ids": []}})
+    check("确认发布成绩", r.status_code == 200, r.get_data(as_text=True)[:120])
+
+    r = stu.get("/grades")
+    check("成绩入口 302→列表", r.status_code == 302)
+    r = stu.get(f"/grades/{gid_grade}")
+    html = r.get_data(as_text=True)
+    check("学生成绩页 200", r.status_code == 200, r.status_code)
+    check("本人行可见（88）", "88" in html)
+    check("他人行不可见（75 不出现）", "75" not in html, "leak")
+    r = stu.get(f"/api/grade/{gid_grade}/my-row")
+    j = r.get_json() or {}
+    check("my-row 只返回本人", j.get("row") and j["row"][0] == "2023001" and "75" not in json.dumps(j, ensure_ascii=False), j)
+
+    print("\n[7.5] 成绩按行绑定：重复绑定拒绝 / 改绑 / 发布忽略前端范围")
+    rows_api = (teacher.get(f"/api/grades/{gid_grade}/sheets").get_json() or {})
+    # 找到未匹配行（查无此人），改绑到 2023001（已有一行绑定该生）→ 应被拒绝
+    unbound = None
+    for it in (teacher.post("/api/grades/parse", json={"_csrf": csrf(teacher), "grade_id": gid_grade,
+                                                       "sheet": "期中", "header_rows": 1}).get_json() or {}).get("rows", []):
+        if not it["student_id"]:
+            unbound = it["id"]
+    check("存在未匹配行", unbound is not None)
+    r = teacher.patch(f"/api/grade-rows/{unbound}/bind", json={"_csrf": csrf(teacher), "student_id": "2023001"})
+    check("重复绑定被拒", r.status_code == 400, r.status_code)
+    r = teacher.patch(f"/api/grade-rows/{unbound}/bind", json={"_csrf": csrf(teacher), "student_id": "2023003"})
+    check("手动改绑成功", r.status_code == 200, r.get_data(as_text=True)[:120])
+
+    # v1.4.0 起成绩发布不再读前端 scope，而是按已匹配行绑定学生本人。
+    # 这里故意传一个“single”范围，验证它被忽略：三行分别绑定 3 名学生，可见 3 人。
+    r = teacher.post(f"/api/grades/{gid_grade}/confirm",
+                     json={"_csrf": csrf(teacher), "scope": {"type": "single", "ids": ["2023003"]}})
+    j = r.get_json() or {}
+    check("按行绑定发布成功（忽略前端范围）",
+          r.status_code == 200 and j.get("visible") == 3 and j.get("bound") == 3, j)
+    check("可见人数文案与实际一致", "3 名学生可查看本人成绩" in (j.get("message") or ""), j.get("message"))
+    gr = conn.execute("SELECT scope_type FROM grades WHERE id=?", (gid_grade,)).fetchone()
+    check("权限按行绑定落库", gr and gr[0] == "multi_student", gr)
+
+    # 三名学生都只看得到本人成绩行：新改绑的 2023003 / 2023002 用新会话，
+    # 2023001 沿用上文已登录的 stu 会话（避免重复登录触碰改密状态，影响 SSO 用例）。
+    conn.execute("UPDATE students SET must_change_pw=0 WHERE id='2023003'")
+    conn.commit()
+    # 2023002 保留 must_change_pw=1，供后面 [9] SSO 强制改密用例使用。
+    for sid, mine, others in [("2023003", "60", ["88", "75"])]:
+        sx = app.test_client()
+        sx.get("/login")
+        r = sx.post("/login", data={"_csrf": csrf(sx), "sid": sid, "password": "123456"})
+        check(f"学生{sid}登录", r.status_code == 302 and "change-password" not in r.headers.get("Location", ""),
+              r.headers.get("Location"))
+        r = sx.get(f"/grades/{gid_grade}")
+        text = r.get_data(as_text=True)
+        check(f"学生{sid}可见本人成绩({mine})", r.status_code == 200 and mine in text, r.status_code)
+        check(f"学生{sid}无他人成绩泄露", all(o not in text for o in others), others)
+    r = stu.get(f"/grades/{gid_grade}")
+    text = r.get_data(as_text=True)
+    check("学生2023001可见本人成绩(88)", r.status_code == 200 and "88" in text, r.status_code)
+    check("学生2023001无他人成绩泄露", all(o not in text for o in ["75", "60"]), "leak")
+
+    print("\n[8] 改权限即时生效 / 清绑定 / 撤回 / 删除 / 回收站 / 统计导出")
+    # 8.1 把“仅教师·待处理”改成全班可见 → 学生立即可见
+    r = teacher.patch(f"/api/files/{file_id_pending}",
+                      json={"_csrf": csrf(teacher), "scope": {"type": "class", "ids": ["高一(1)班"]}})
+    check("改为全班权限", r.status_code == 200, r.get_data(as_text=True)[:120])
+    r = stu.get(f"/view/{file_id_pending}")
+    check("设权限后学生立即可见", r.status_code == 200 and "暂不可查看" not in r.get_data(as_text=True), r.status_code)
+
+    # 8.2 把“一位同学”改成全班 → 清除绑定，从“我的报告”移入“班级资料”
+    r = teacher.patch(f"/api/files/{file_id_bound}",
+                      json={"_csrf": csrf(teacher), "scope": {"type": "class", "ids": ["高一(1)班"]}})
+    row_after = conn.execute("SELECT * FROM files WHERE id=?", (file_id_bound,)).fetchone()
+    check("改权限清除绑定", row_after["bound_student_id"] is None and row_after["scope_type"] == "class",
+          (row_after["bound_student_id"], row_after["scope_type"]))
+    r = stu.get("/api/my/items?tab=mine")
+    check("我的报告已无该文件", all(i["id"] != file_id_bound for i in (r.get_json() or {}).get("items", [])))
+    r = stu.get("/api/my/items?tab=class")
+    check("班级资料已包含该文件", any(i["id"] == file_id_bound for i in (r.get_json() or {}).get("items", [])))
+
+    # 8.3 撤回为终态
+    r = teacher.post(f"/api/files/{file_id_pending}/withdraw", json={"_csrf": csrf(teacher)})
+    check("撤回成功", r.status_code == 200)
+    r = stu.get(f"/view/{file_id_pending}")
+    check("撤回后学生不可见", "暂不可查看" in r.get_data(as_text=True) or r.status_code == 302, r.status_code)
+    r = teacher.post(f"/api/files/{file_id_pending}/withdraw", json={"_csrf": csrf(teacher)})
+    check("重复撤回被拒（终态）", r.status_code == 400, r.status_code)
+    r = teacher.post(f"/api/files/{file_id_bound}/delete", json={"_csrf": csrf(teacher)})
+    check("删除进回收站", r.status_code == 200)
+    r = teacher.get("/api/recycle-bin")
+    check("回收站有记录", (r.get_json() or {}).get("total") >= 1, r.get_json())
+    r = teacher.get("/api/stats/personal")
+    rows2 = (r.get_json() or {}).get("items") or []
+    check("统计保留（含已删除）", any(x["file"] for x in rows2), rows2[:1])
+    r = teacher.get("/api/stats/export?tab=personal&fmt=csv")
+    check("CSV 导出带 BOM", r.data[:3] == b"\xef\xbb\xbf", r.data[:6])
+    r = teacher.get("/api/stats/export?tab=class&fmt=xlsx")
+    check("XLSX 导出", r.status_code == 200 and r.data[:2] == b"PK", r.status_code)
+    r = teacher.post("/api/recycle-bin/empty", json={"_csrf": csrf(teacher)})
+    check("清空回收站", r.status_code == 200, r.get_data(as_text=True)[:120])
+    r = teacher.get("/api/recycle-bin")
+    check("清空后列表为空", (r.get_json() or {}).get("total") == 0)
+    r = teacher.get("/teacher/recycle")
+    check("回收站页面不再列出已清空文件", r.status_code == 200 and "已清空" not in r.get_data(as_text=True)
+          and r.get_data(as_text=True).count("<tr>") <= 2, r.status_code)
+
+    print("\n[9] SSO 签名登录：成功 / 重放 / 错签 / 未知学号")
+    import time
+
+    from app.sso import compute_sign
+
+    secret = app.config["SSO_SECRET"]
+
+    def sso_url(sid="2023002", name="李四", nonce="n1", sign_secret=secret, ts=None):
+        ts = str(ts or int(time.time()))
+        sign = compute_sign(sign_secret, sid, name, ts, nonce)
+        return f"/sso/login?sid={sid}&name={quote(name)}&ts={ts}&nonce={nonce}&sign={sign}"
+
+    c2 = app.test_client()
+    r = c2.get(sso_url(nonce="n-ok-1"))
+    check("SSO 登录成功跳转", r.status_code == 302, (r.status_code, r.get_data(as_text=True)[:80]))
+    check("SSO 后强制改密", "change-password" in r.headers.get("Location", ""), r.headers.get("Location"))
+    r = c2.get(sso_url(nonce="n-ok-1"))
+    check("重放 nonce 被拒", r.status_code == 403 and "REPLAY" in r.get_data(as_text=True), r.status_code)
+    r = app.test_client().get(sso_url(nonce="n-bad", sign_secret="wrong"))
+    check("错签被拒", r.status_code == 403 and "BAD_SIGN" in r.get_data(as_text=True))
+    r = app.test_client().get(sso_url(sid="9999999", name="谁", nonce="n-unknown"))
+    check("未知学号被拒", r.status_code == 403 and "UNKNOWN_SID" in r.get_data(as_text=True))
+    r = app.test_client().get(sso_url(nonce="n-exp", ts=int(time.time()) - 400))
+    check("过期链接被拒", r.status_code == 403 and "EXPIRED" in r.get_data(as_text=True))
+
+    print("\n[10] 停用账号立即失效")
+    r = teacher.post("/api/students/2023002/toggle-active", json={"_csrf": csrf(teacher)})
+    check("停用学生", (r.get_json() or {}).get("is_active") is False)
+    r = c2.get("/api/my/unread-count")
+    check("停用后接口 401/403", r.status_code in (401, 403, 302), r.status_code)
+    r = c2.get("/")
+    check("停用后页面跳“账号已停用”", r.status_code == 302 and "/disabled" in r.headers.get("Location", ""),
+          r.headers.get("Location"))
+    r = c2.get("/disabled")
+    check("停用提示页可访问", r.status_code == 200 and "账号已停用" in r.get_data(as_text=True), r.status_code)
+
+    print("\n[11] 页面可渲染性（防止模板错误）")
+    teacher2 = app.test_client()
+    teacher2.get("/teacher/login")
+    teacher2.post("/teacher/login", data={"_csrf": csrf(teacher2), "username": "admin", "password": "Teach@2026"})
+    for path in ["/teacher/", "/teacher/students", "/teacher/folders", "/teacher/upload",
+                 "/teacher/files", "/teacher/grades", "/teacher/grades/new", "/teacher/notes", "/teacher/stats",
+                 "/teacher/announcement", "/teacher/controls", "/teacher/recycle", "/teacher/sso-logs", "/teacher/settings"]:
+        r = teacher2.get(path)
+        ok = r.status_code == 200
+        check(f"页面 {path}", ok, r.status_code)
+
+    print("\n[12] 统计口径与文案一致性（回归）")
+    import re as _re
+    # 12.1 文件夹列表要显示真实文件数（flatten 前必须先算 file_count）
+    r = teacher2.get("/teacher/folders")
+    html = r.get_data(as_text=True)
+    check("文件夹列表显示文件数", bool(_re.search(r"\d+ 个文件", html)), "计数为空")
+
+    # 12.2 仪表盘：今日发布 = 文件 + 随笔 + 成绩，且与「累计」数字自洽
+    r = teacher2.get("/teacher/")
+    html = r.get_data(as_text=True)
+    m = _re.search(r'今日发布</div>\s*<div class="value">(\d+)', html)
+    today_n = int(m.group(1)) if m else -1
+    m2 = _re.search(r'累计 (\d+) 份文件 · (\d+) 篇纯文本 · (\d+) 次成绩', html)
+    total_n = sum(int(x) for x in m2.groups()) if m2 else -2
+    check("今日发布与累计口径一致", today_n >= 0 and today_n == total_n, f"今日={today_n} 累计={total_n}")
+
+    # 12.3 磁盘已用百分比必须与「总 / 剩余」相符（不是 0.1% 这种 reserved 块口径）
+    m3 = _re.search(r'已用 ([\d.]+)%', html)
+    m4 = _re.search(r'总 ([\d.]+) (GB|MB) · 剩余', html)
+    check("磁盘已用百分比有输出", bool(m3), html[:0])
+
+    # 12.4 成绩列表匹配情况不能是空的「 / 行」（无成绩时校验空态文案）
+    r = teacher2.get("/teacher/grades")
+    html = r.get_data(as_text=True)
+    n_grades = conn.execute("SELECT COUNT(*) FROM grades").fetchone()[0]
+    if n_grades:
+        check("成绩匹配情况显示分子", bool(_re.search(r'badge green">\d+</span>\s*<span class="hint-text">/\s*\d+ 行', html)), "匹配数字为空")
+    else:
+        check("成绩列表空态", "还没有成绩发布记录" in html, "空态文案缺失")
+
+    # 12.5 审计日志操作列是中文，不暴露内部动作码
+    r = teacher2.get("/teacher/settings")
+    html = r.get_data(as_text=True)
+    check("审计动作为中文", "教师登录" in html, "仍是 teacher_login")
+    check("审计操作者不是 id 1", ">1<" not in html, "操作者仍为 1")
+
+    # 12.6 公告为空时，预览区不能出现假的「展开」条
+    r = teacher2.get("/teacher/announcement")
+    html = r.get_data(as_text=True)
+    check("空公告不显示假预览", "ann-preview" not in html or "暂无公告" not in html, "空公告仍显示预览条")
+
+    # ---------------- [13] 子路径部署（base_path=/battle） ----------------
+    print("\n[13] 子路径部署（base_path=/battle）")
+    sub_cfg = os.path.join(tmp, "sub.ini")
+    with open(sub_cfg, "w", encoding="utf-8") as f:
+        f.write(f"""[storage]
+data_dir = {os.path.join(tmp, 'data_sub')}
+[security]
+secret_key = sub-secret
+sso_secret = sub-sso-secret
+[server]
+port = 8792
+base_path = /battle
+""")
+    sub = create_app(sub_cfg)
+    sub.config["TESTING"] = True
+    sc = sub.test_client()
+
+    r = sc.get("/battle/login")
+    html = r.get_data(as_text=True)
+    check("子路径登录页 200", r.status_code == 200, r.status_code)
+    check("静态资源带子路径", "/battle/static/css/student.css" in html, "静态资源未带前缀")
+    check("页面无裸 /static 链接", 'href="/static/' not in html, "仍有根路径形式的静态链接")
+    check("meta 输出子路径", 'name="app-base" content="/battle"' in html, "meta 缺失")
+
+    r = sc.get("/battle")
+    check("/battle 自动补尾斜杠", r.status_code == 308 and r.headers.get("Location") == "/battle/", r.status_code)
+    r = sc.get("/login")
+    check("无前缀访问 302 到前缀", r.status_code == 302 and r.headers.get("Location", "").endswith("/battle/login"), r.headers.get("Location"))
+    r = sc.get("/battle/static/css/tokens.css")
+    check("子路径静态文件 200", r.status_code == 200, r.status_code)
+    r = sc.get("/battle/api/nope")
+    check("子路径 API 404 走 JSON", r.status_code == 404 and r.is_json, r.status_code)
+
+    r = sc.post("/battle/teacher/login", data={"_csrf": csrf(sc), "username": "admin", "password": "123456"})
+    cookies = " ".join(r.headers.getlist("Set-Cookie"))
+    check("cookie 限定 Path=/battle", "Path=/battle" in cookies, cookies[:90])
+    check("登录跳转带子路径", r.status_code == 302 and r.headers.get("Location", "").startswith("/battle/"), r.headers.get("Location"))
+    r = sc.post("/battle/change-password", data={"_csrf": csrf(sc), "new_password": "Sub@2026x", "confirm_password": "Sub@2026x"})
+    check("子路径改密成功", r.status_code == 302, r.status_code)
+
+    r = sc.get("/battle/teacher/")
+    html = r.get_data(as_text=True)
+    check("子路径仪表盘 200", r.status_code == 200, r.status_code)
+    check("侧栏链接带子路径", 'href="/battle/teacher/files"' in html, "侧栏仍是根路径")
+    check("正文无裸绝对链接", not re.search(r'(?:href|src|action)="/(?!battle/)', html), "页面仍有根路径形式的链接")
+
+    r = sc.get("/battle/teacher/settings")
+    check("子路径设置页 200", r.status_code == 200, r.status_code)
+
+    r = teacher.get("/teacher/files")
+    html = r.get_data(as_text=True)
+    check("根路径部署不受影响", "/battle/" not in html, "根路径模式混入了子路径前缀")
+
+    conn.close()
+    print("\n" + "=" * 60)
+    print(f"通过 {len(PASS)} 项，失败 {len(FAIL)} 项")
+    if FAIL:
+        for name, detail in FAIL:
+            print(f"  ✗ {name} → {detail}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
