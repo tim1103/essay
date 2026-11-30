@@ -84,9 +84,119 @@
   height: 100vh;
   height: 100dvh;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   overflow: hidden;
   background: var(--bg);
+}
+
+/* ---------------- 左侧栏（对齐教师端导航结构） ---------------- */
+.s-side {
+  flex: 0 0 208px;
+  width: 208px;
+  display: flex;
+  flex-direction: column;
+  background: #FFFFFF;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.s-logo {
+  padding: 18px 16px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.s-logo strong {
+  display: block;
+  font-size: 15px;
+  letter-spacing: .6px;
+  color: var(--text);
+}
+.s-logo strong::before {
+  content: "";
+  display: inline-block;
+  width: 8px; height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.s-logo span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
+  margin-top: 4px;
+  padding-left: 16px;
+}
+.s-notice { padding: 10px 8px 0; position: relative; }
+.s-notice .notice-stack { gap: 6px; }
+/* 公告在侧栏内自然展开（下推导航），不遮挡菜单，窄侧栏也能完整阅读 */
+.s-notice .ann-panel {
+  position: static;
+  left: auto;
+  right: auto;
+  top: auto;
+  width: auto;
+  max-height: 150px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  box-shadow: none;
+}
+.s-nav {
+  flex: 1 1 auto;
+  padding: 10px 8px;
+  overflow-y: auto;
+}
+.s-nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  font-size: 14px;
+  margin-bottom: 4px;
+  border-left: 2px solid transparent;
+  transition: background var(--dur) ease-out, color var(--dur) ease-out;
+}
+.s-nav a:hover { background: var(--surface-2); color: var(--text); }
+.s-nav a.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-left-color: var(--accent);
+  font-weight: 600;
+}
+.s-count {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-3);
+  font-weight: 700;
+  font-family: var(--mono);
+}
+.s-foot {
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.s-foot .who {
+  display: block;
+  font-size: 12px;
+  color: var(--text-3);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-bottom: 4px;
+}
+.s-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .topbar {

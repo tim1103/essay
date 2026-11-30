@@ -9,60 +9,61 @@
 
 {% block content %}
 <div class="app">
-  <header class="topbar {% if ann %}has-ann{% endif %}">
-    <div class="brand-row">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        <span class="brand-name">学情中心</span>
-      </div>
-      <div class="brand-right">
-        <span class="who">{{ student.name }} · {{ student.class_name or '未分班' }}</span>
-        <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
-          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <button type="submit" class="link-btn">退出</button>
-        </form>
-      </div>
+  <aside class="s-side">
+    <div class="s-logo">
+      <strong>学情中心</strong>
+      <span>学生端 v{{ app_version }}</span>
     </div>
 
     {% if ann or (unread_show and total_unread > 0) %}
-    <div class="notice-stack">
-      {% if ann %}
-      <button type="button" class="notice-row ann-row" id="ann-toggle" aria-expanded="false">
-        <span class="notice-tag">公告</span>
-        <span class="notice-text">{{ ann }}</span>
-        <span class="notice-more">展开</span>
-      </button>
-      <div class="ann-panel" id="ann-panel" hidden>
-        <p>{{ ann }}</p>
-      </div>
-      {% endif %}
-      {% if unread_show and total_unread > 0 %}
-      <a class="notice-row unread-row"
-         href="{{ url_for('student.home', tab='all', unread=1) }}">
-        <span class="dot-red"></span>
-        <span class="notice-text">有 <strong>{{ total_unread }}</strong> 份新内容未读</span>
-        <span class="notice-more">去看看 ›</span>
-      </a>
-      {% endif %}
-    </div>
-    {% endif %}
-  </header>
-
-  <nav class="tabs">
-    {% for t in tabs %}
-      {% if t[0] != 'grades' or grades_show %}
-        {% if t[0] != 'fav' or favorites_show %}
-        <a class="tab {% if tab == t[0] %}active{% endif %}" href="{{ tab_url(t[0]) }}">
-          {{ t[1] }}
-          {% if t[0] == 'fav' and tab_counts.fav %}
-          <span class="tab-count">{{ tab_counts.fav }}</span>
-          {% endif %}
+    <div class="s-notice">
+      <div class="notice-stack">
+        {% if ann %}
+        <button type="button" class="notice-row ann-row" id="ann-toggle" aria-expanded="false">
+          <span class="notice-tag">公告</span>
+          <span class="notice-text">{{ ann }}</span>
+          <span class="notice-more">展开</span>
+        </button>
+        <div class="ann-panel" id="ann-panel" hidden>
+          <p>{{ ann }}</p>
+        </div>
+        {% endif %}
+        {% if unread_show and total_unread > 0 %}
+        <a class="notice-row unread-row"
+           href="{{ url_for('student.home', tab='all', unread=1) }}">
+          <span class="dot-red"></span>
+          <span class="notice-text">有 <strong>{{ total_unread }}</strong> 份新内容未读</span>
         </a>
         {% endif %}
-      {% endif %}
-    {% endfor %}
-  </nav>
+      </div>
+    </div>
+    {% endif %}
 
+    <nav class="s-nav">
+      {% for t in tabs %}
+        {% if t[0] != 'grades' or grades_show %}
+          {% if t[0] != 'fav' or favorites_show %}
+          <a class="{% if tab == t[0] %}active{% endif %}" href="{{ tab_url(t[0]) }}">
+            <span>{{ t[1] }}</span>
+            {% if t[0] == 'fav' and tab_counts.fav %}
+            <span class="s-count">{{ tab_counts.fav }}</span>
+            {% endif %}
+          </a>
+          {% endif %}
+        {% endif %}
+      {% endfor %}
+    </nav>
+
+    <div class="s-foot">
+      <span class="who">{{ student.name }} · {{ student.class_name or '未分班' }}</span>
+      <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <button type="submit" class="link-btn">退出</button>
+      </form>
+    </div>
+  </aside>
+
+  <div class="s-main">
   {% if not list_enabled and tab != 'grades' %}
   <main class="placeholder-wrap">
     <div class="placeholder-card">
@@ -218,6 +219,7 @@
     {% endif %}
   </main>
   {% endif %}
+  </div>
 </div>
 
 <script type="application/json" id="page-data">
