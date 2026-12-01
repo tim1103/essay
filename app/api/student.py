@@ -22,13 +22,48 @@ TABS = [
 ]
 
 
+def _plugin_student_views() -> list[dict]:
+    """收集插件声明的学生端入口。
+
+    visible_control：视图可见性由插件自己的哪个管控项决定（值为假则入口隐藏），
+    管控开关存在插件自己的库里，主站只读值。
+    """
+    from ..plugins import get_registry
+
+    try:
+        registry = get_registry()
+    except Exception:
+        return []
+    out = []
+    for handle, view in registry.student_views():
+        if view.visible_control:
+            try:
+                if not handle.ctx.settings.get(view.visible_control, True):
+                    continue
+            except Exception:
+                pass
+        out.append({
+            "pid": handle.pid,
+            "plugin": handle.manifest.name,
+            "key": view.key,
+            "tab": f"plug_{handle.pid}_{view.key}",
+            "title": view.title,
+            "path": view.path,
+            "mode": view.mode,
+        })
+    return out
+
+
 @bp.get("/")
 @student_required
 def home():
     stu = current_student()
     eff = effective_settings(stu)
     tab = request.args.get("tab") or "overview"
-    if tab not in {t[0] for t in TABS} | {"all"}:
+    # 插件入口（inline 模式在主站内渲染；page 模式是独立整页，不走这个 tab 体系）
+    plugin_views = _plugin_student_views()
+    plugin_tabs = {v["tab"]: v for v in plugin_views if v["mode"] == "inline"}
+    if tab not in ({t[0] for t in TABS} | {"all"} | set(plugin_tabs)):
         tab = "overview"
     if tab == "grades" and not eff.get("grades_show", True):
         tab = "overview"
@@ -138,6 +173,19 @@ def home():
         "fav": sum(1 for it in all_items if it["favorited"]),
     }
 
+    # 插件视图：服务端取回 HTML 片段后内联到主页面（不使用 iframe）
+    current_plugin = None
+    pv = plugin_tabs.get(tab)
+    if pv is not None:
+        from ..plugins.fragments import render_view
+
+        res = render_view(pv["pid"], pv["path"])
+        current_plugin = {
+            "pid": pv["pid"], "title": pv["title"],
+            "html": res["html"], "ok": res["ok"], "status": res["status"],
+        }
+        items, grades = [], []
+
     return render_template(
         "student/home.html",
         tab=tab, tabs=TABS, items=items, grades=grades, total_unread=total_unread,
@@ -146,6 +194,7 @@ def home():
         list_enabled=list_enabled, items_total=items_total, tab_counts=tab_counts,
         unread_show=eff.get("unread_show", True), favorites_show=eff.get("favorites_show", True),
         grades_show=eff.get("grades_show", True),
+        plugin_views=plugin_views, current_plugin=current_plugin,
     )
 
 

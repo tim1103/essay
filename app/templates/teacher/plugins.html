@@ -1,0 +1,106 @@
+{% extends "teacher/base.html" %}
+{% block title %}插件管理{% endblock %}
+{% block page_title %}插件管理{% endblock %}
+{% block crumb %}上传插件包即可生效，无需重启服务{% endblock %}
+
+{% block content %}
+<div class="grid cols-2">
+  <div class="card">
+    <div class="card-title"><h2>安装插件</h2><span class="hint">上传 .zip 插件包</span></div>
+    {% if plugin_enabled %}
+    <form id="install-form">
+      <input type="file" id="pkg-file" accept=".zip" class="input" style="width:100%">
+      <div class="toolbar" style="margin:12px 0 0">
+        <button class="btn primary" type="submit" id="install-btn">上传并安装</button>
+        <span class="hint-text">安装完成后立即可用，无需重启服务。</span>
+      </div>
+    </form>
+    <div id="install-result" hidden style="margin-top:12px"></div>
+    {% else %}
+    <p class="hint-text">插件功能已在 config.ini 的 <code>[plugin] enabled</code> 中关闭。</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-title"><h2>插件包要求</h2><span class="hint">开发手册见 docs/插件开发手册.md</span></div>
+    <ul class="hint-text" style="margin:0;padding-left:18px;line-height:2">
+      <li>ZIP 根目录（或一层子目录）内需有 <code>manifest.json</code></li>
+      <li>入口函数：<code>create_app(ctx) -&gt; Flask</code></li>
+      <li>插件业务数据存插件自己的 <code>plugin.db</code>，不进主库</li>
+      <li>只能使用主机已安装的依赖（内网无外网，不会执行 pip）</li>
+      <li>插件以服务器权限运行，请只安装可信的插件包</li>
+    </ul>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-title"><h2>已安装插件</h2><span class="hint">{{ items|length }} 个</span></div>
+  {% if not items %}
+  <div class="state-box">
+    <p>还没有安装任何插件</p>
+    <p class="hint">上传一个 .zip 插件包试试。</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data matrix">
+      <thead>
+        <tr>
+          <th>插件</th>
+          <th style="width:90px">版本</th>
+          <th style="width:80px">状态</th>
+          <th>能力</th>
+          <th style="width:260px">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for p in items %}
+        <tr data-pid="{{ p.id }}">
+          <td>
+            <div class="key-name">{{ p.name }}</div>
+            <div class="key-desc">{{ p.id }}{% if p.author %} · {{ p.author }}{% endif %}</div>
+            {% if p.description %}<div class="key-desc">{{ p.description }}</div>{% endif %}
+            {% if p.error %}<div class="key-desc" style="color:var(--danger)">{{ p.error }}</div>{% endif %}
+          </td>
+          <td>{{ p.version or '—' }}</td>
+          <td>
+            {% if p.enabled %}<span class="badge green">运行中</span>
+            {% elif p.installed_at %}<span class="badge gray">已停用</span>
+            {% else %}<span class="badge red">异常</span>{% endif %}
+          </td>
+          <td>
+            <div class="key-desc">
+              {% if p.views %}<div>界面：{{ p.views|join('、') }}</div>{% endif %}
+              {% if p.controls %}<div>管控项：{{ p.controls }} 个</div>{% endif %}
+              {% if p.apis %}<div>API：{{ p.apis|join('、') }}</div>{% endif %}
+              {% if p.permissions %}<div>权限：{{ p.permissions|join('、') }}</div>{% endif %}
+            </div>
+          </td>
+          <td>
+            <div class="toolbar" style="margin:0;gap:6px;flex-wrap:wrap">
+              {% if p.enabled %}
+                <button class="btn sm" data-act="open">打开面板</button>
+                <button class="btn sm" data-act="disable">停用</button>
+              {% else %}
+                <button class="btn sm primary" data-act="enable">启用</button>
+              {% endif %}
+              <button class="btn sm" data-act="log">日志</button>
+              <button class="btn sm danger" data-act="uninstall">卸载</button>
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+
+<div class="card" id="log-card" style="margin-top:16px" hidden>
+  <div class="card-title"><h2>插件日志</h2><span class="hint" id="log-title"></span></div>
+  <pre id="log-body" style="max-height:320px;overflow:auto;font-size:12px;line-height:1.6"></pre>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/plugins.js') }}?v={{ app_version }}"></script>
+{% endblock %}

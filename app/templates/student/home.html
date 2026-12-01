@@ -52,6 +52,16 @@
           {% endif %}
         {% endif %}
       {% endfor %}
+      {# 插件入口：inline 模式在主站内渲染；page 模式是独立整页（顶层跳转） #}
+      {% for pv in plugin_views %}
+        {% if pv.mode == 'inline' %}
+        <a class="{% if tab == pv.tab %}active{% endif %}" href="{{ url_for('student.home', tab=pv.tab) }}">
+          <span>{{ pv.title }}</span>
+        </a>
+        {% else %}
+        <a class="plugin-ext" href="{{ app_base }}/plug/{{ pv.pid }}{{ pv.path }}">{{ pv.title }}</a>
+        {% endif %}
+      {% endfor %}
     </nav>
 
     <div class="s-foot">
@@ -64,7 +74,19 @@
   </aside>
 
   <div class="s-main">
-  {% if not list_enabled and tab != 'grades' %}
+  {% if current_plugin %}
+  {# 插件视图：服务端渲染的片段已内联到主页面（不使用 iframe，避免平板浏览器兼容问题） #}
+  <main class="plug-view" id="plug-view">
+    {% if not current_plugin.ok %}
+    <div class="state-box">
+      <p>该插件暂时无法显示（状态码 {{ current_plugin.status }}）</p>
+      <p class="hint">请联系老师。</p>
+    </div>
+    {% else %}
+    {{ current_plugin.html|safe }}
+    {% endif %}
+  </main>
+  {% elif not list_enabled and tab != 'grades' %}
   <main class="placeholder-wrap">
     <div class="placeholder-card">
       <div class="ph-icon">{{ clock(40) }}</div>

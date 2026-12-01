@@ -57,3 +57,9 @@ workers = 2
 ; 单任务超时（秒）与失败重试次数。视频转码较慢，超大视频可酌情调大 timeout_seconds。
 timeout_seconds = 120
 retry = 1
+
+[plugin]
+; 插件功能总开关。关闭后教师端看不到「插件」入口，已装插件也不再加载。
+enabled = 1
+; 插件包大小上限（MB）
+max_package_mb = 50

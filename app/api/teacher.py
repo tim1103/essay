@@ -28,6 +28,7 @@ NAV = [
     ("notes", "纯文本", "/teacher/notes"),
     ("announcement", "公告", "/teacher/announcement"),
     ("controls", "功能管控", "/teacher/controls"),
+    ("plugins", "插件", "/teacher/plugins"),
     ("recycle", "回收站", "/teacher/recycle"),
     ("sso_logs", "外部登录日志", "/teacher/sso-logs"),
     ("settings", "设置", "/teacher/settings"),
@@ -524,6 +525,40 @@ def controls():
         students=[dict(r) for r in query("SELECT id, name, class_name FROM students WHERE is_active=1 ORDER BY class_name, id")],
         preview=preview, preview_sid=preview_sid,
     )
+
+
+# ---------------- 插件管理 ----------------
+
+@bp.get("/plugins")
+@teacher_required
+def plugins_page():
+    """插件管理页：上传安装 / 启停 / 升级 / 回滚 / 卸载 / 日志。"""
+    from ..plugins import get_registry
+
+    registry = get_registry()
+    known = {r["id"]: dict(r) for r in query("SELECT * FROM plugins")}
+    pids = sorted(set(list(known.keys()) + registry.ids()))
+    items = []
+    for pid in pids:
+        handle = registry.get(pid)
+        meta = known.get(pid, {})
+        items.append({
+            "id": pid,
+            "name": (handle.manifest.name if handle else meta.get("name", pid)),
+            "version": (handle.version if handle else meta.get("version", "")),
+            "author": (handle.manifest.author if handle else meta.get("author", "")),
+            "description": (handle.manifest.description if handle else meta.get("description", "")),
+            "enabled": handle is not None,
+            "permissions": (handle.manifest.permissions if handle else []),
+            "apis": ([a.name for a in handle.manifest.apis] if handle else []),
+            "views": ([v.title for v in handle.manifest.teacher_views + handle.manifest.student_views]
+                       if handle else []),
+            "controls": (len(handle.manifest.controls) if handle else 0),
+            "error": meta.get("error", ""),
+            "installed_at": meta.get("installed_at", ""),
+        })
+    return render_template("teacher/plugins.html", active="plugins", items=items,
+                           plugin_enabled=current_app.config.get("PLUGIN_ENABLED", True))
 
 
 # ---------------- 回收站 ----------------
