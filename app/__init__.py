@@ -12,7 +12,7 @@ from .config import load_config
 from .security import csrf_token, csrf_valid, current_student, current_teacher, hash_password
 from .utils import FORMAT_LABEL, ensure_dir, human_size, parse_ts
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 _maintenance_started = False
 

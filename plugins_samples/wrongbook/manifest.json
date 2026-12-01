@@ -1,0 +1,54 @@
+{
+  "id": "wrongbook",
+  "name": "错题本",
+  "version": "1.0.0",
+  "author": "学情中心",
+  "description": "示例插件②：学生端记录错题，教师端看全班知识点分布。演示双向数据流、插件间 API 调用、三种管控项类型、学生端 fetch 交互、平台管控叠加。",
+  "entry": "plugin:create_app",
+  "permissions": ["students.read", "settings.read", "audit.write"],
+  "apis": [
+    {
+      "name": "list_items",
+      "desc": "按学号查询该学生的错题（其它插件可调用）",
+      "params": { "student_id": "string", "include_mastered": "bool?", "limit": "int?" }
+    },
+    {
+      "name": "knowledge_stats",
+      "desc": "按知识点统计错题数、涉及人数与已掌握数",
+      "params": { "class_name": "string?" }
+    }
+  ],
+  "teacher_views": [
+    { "key": "dashboard", "title": "错题分析", "path": "/dashboard", "mode": "page", "order": 20 }
+  ],
+  "student_views": [
+    { "key": "mine", "title": "我的错题", "path": "/mine", "mode": "inline",
+      "visible_control": "enabled", "order": 20 }
+  ],
+  "controls": [
+    {
+      "key": "enabled",
+      "label": "启用「我的错题」",
+      "desc": "关闭后学生端入口立即消失（改动即时生效，无需重启）",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "daily_limit",
+      "label": "每人每日最多记录条数",
+      "desc": "超出后学生端不再接受新增，教师端可看到被拦截的情况",
+      "type": "int",
+      "default": 20,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "key": "tip",
+      "label": "学生端提示文案",
+      "desc": "显示在学生端错题本顶部的一段话，由教师自由填写",
+      "type": "text",
+      "default": "把错题整理下来，考前再看一遍。"
+    }
+  ],
+  "requirements": ["Flask>=3.0"]
+}

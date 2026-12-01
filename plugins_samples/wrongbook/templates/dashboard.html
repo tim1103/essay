@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>错题分析 · 错题本插件</title>
+<style>
+  :root {
+    --bg: #F1F3F7; --surface: #FFFFFF; --line: #E2E6E6;
+    --text: #14171C; --muted: #6F7783; --accent: #0B7285;
+    --danger: #C92A21; --success: #1B7F45; --warn: #B7791F;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC",
+                 "Microsoft YaHei", sans-serif; font-size: 14px;
+  }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .back {
+    color: var(--accent); text-decoration: none; font-size: 13px;
+    border: 1px solid var(--line); background: var(--surface);
+    padding: 6px 12px; border-radius: 8px;
+  }
+  .btn {
+    display: inline-block; color: var(--surface); background: var(--accent);
+    text-decoration: none; font-size: 13px; padding: 6px 14px; border-radius: 8px;
+  }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 10px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+  }
+  .kpi { display: flex; gap: 24px; flex-wrap: wrap; }
+  .kpi b { display: block; font-size: 24px; color: var(--accent); line-height: 1.2; }
+  .kpi span { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .ok { color: var(--success); font-size: 12px; }
+  .warn { color: var(--warn); font-size: 12px; }
+  .err { color: var(--danger); font-size: 12px; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; min-width: 80px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .kv { display: flex; justify-content: space-between; padding: 5px 0;
+        border-bottom: 1px dashed var(--line); font-size: 13px; }
+  .kv:last-child { border-bottom: 0; }
+  .kv > span:first-child { color: var(--muted); }
+  .pill {
+    display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px;
+    background: #E6F4F1; color: var(--accent); margin-right: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>错题分析</h1>
+  <div>
+    <a class="btn" href="/plug/wrongbook/export.csv">导出 CSV</a>
+    <a class="back" href="/teacher/plugins">← 返回插件管理</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>总览</h2>
+  <div class="kpi">
+    <div><b>{{ total }}</b><span>错题总数</span></div>
+    <div><b>{{ involved }}</b><span>涉及学生</span></div>
+    <div><b>{{ mastered_n }}</b><span>已掌握</span></div>
+    <div><b>{{ (total - mastered_n) if total else 0 }}</b><span>待攻克</span></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>当前管控设置</h2>
+  <p class="muted" style="margin:0 0 8px">
+    这三项在教师端「功能管控」页底部的「插件管控」卡片里修改，取值存在插件自己的库里。
+  </p>
+  <div class="kv"><span>启用「我的错题」</span><span>{{ '开启' if enabled else '关闭' }}</span></div>
+  <div class="kv"><span>每人每日最多记录条数</span><span>{{ limit }}</span></div>
+  <div class="kv"><span>学生端提示文案</span><span>{{ tip or '（空）' }}</span></div>
+</div>
+
+<div class="card">
+  <h2>知识点分布</h2>
+  {% if stats %}
+  <table>
+    <thead><tr><th>知识点</th><th style="width:70px">条数</th><th style="width:90px">涉及人数</th>
+      <th style="width:90px">已掌握</th><th style="width:140px">掌握进度</th></tr></thead>
+    <tbody>
+    {% for s in stats %}
+      <tr>
+        <td>{{ s.knowledge }}</td>
+        <td>{{ s.n }}</td>
+        <td>{{ s.students }}</td>
+        <td>{{ s.mastered or 0 }}</td>
+        <td>
+          <div class="bar"><i style="width: {{ (100 * (s.mastered or 0) / s.n)|round|int }}%"></i></div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">还没有错题数据。学生端记录后这里会实时出现。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>班级维度</h2>
+  {% if by_class %}
+  <table>
+    <thead><tr><th>班级</th><th style="width:90px">错题数</th><th style="width:90px">已掌握</th></tr></thead>
+    <tbody>
+    {% for name, v in by_class.items()|sort %}
+      <tr><td>{{ name }}</td><td>{{ v.n }}</td><td>{{ v.mastered }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">暂无数据。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>插件生态（跨插件调用演示）</h2>
+  <p class="muted" style="margin:0 0 8px">
+    本插件用 <code>ctx.list_plugins()</code> 列出当前已安装的插件，
+    并用 <code>ctx.call_plugin()</code> 调用其它插件暴露的 API —— 同进程直调，零网络开销。
+  </p>
+  {% if peers %}
+  <div class="kv">
+    <span>已安装的其它插件</span>
+    <span>
+      {% for p in peers %}
+        <span class="pill">{{ p.name }}（{{ p.id }} v{{ p.version }}）</span>
+      {% endfor %}
+    </span>
+  </div>
+  {% for p in peers %}
+  <div class="kv">
+    <span>{{ p.name }} 暴露的 API</span>
+    <span>{{ p.apis|join('、') if p.apis else '（无）' }}</span>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="muted">当前没有其它插件。装上示例插件「学情速览」后，这里会显示跨插件调用的结果。</p>
+  {% endif %}
+
+  <div class="kv" style="margin-top:8px">
+    <span>调用 demo_plugin.summarize()</span>
+    <span>
+      {% if peer_call and not peer_call.error %}
+        <span class="ok">成功：{{ peer_call.count }} 名学生 / {{ peer_call.classes|length }} 个班级</span>
+      {% else %}
+        <span class="err">{{ (peer_call.error if peer_call else '未返回') }}</span>
+      {% endif %}
+    </span>
+  </div>
+  <p class="muted" style="margin:8px 0 0">
+    目标插件没装时这里会显示一段错误提示 —— 插件之间的依赖应当是<strong>软依赖</strong>：
+    调不通就降级，不能拖垮本插件。
+  </p>
+</div>
+
+<div class="card">
+  <h2>错题明细</h2>
+  {% if rows %}
+  <table>
+    <thead><tr><th style="width:90px">学号</th><th style="width:80px">姓名</th>
+      <th style="width:100px">班级</th><th>知识点</th><th style="width:110px">错因</th>
+      <th style="width:80px">状态</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td>{{ r.sid }}</td>
+        <td>{{ r.sname }}</td>
+        <td>{{ r.class_name }}</td>
+        <td>{{ r.knowledge or r.subject }}</td>
+        <td>{{ levels.get(r.level, '') }}</td>
+        <td>
+          {% if r.mastered %}<span class="ok">已掌握</span>
+          {% else %}<span class="warn">待攻克</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">还没有错题数据。</p>
+  {% endif %}
+</div>
+
+{% if platform_note %}
+<div class="card">
+  <p class="warn">平台当前关闭了「文件列表」功能；错题本是独立插件，不受影响。</p>
+</div>
+{% endif %}
+
+</body>
+</html>

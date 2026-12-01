@@ -50,7 +50,14 @@ def dispatch(pid: str, sub: str):
             return jsonify({"error": "plugin_unavailable", "message": msg}), 404
         return render_template("error.html", title="插件不可用", message=msg + "。"), 404
 
-    environ = _plugin_environ(pid, sub, _identity())
+    identity = _identity()
+    role_err = _role_error(handle, sub, identity)
+    if role_err:
+        if request.headers.get("X-Requested-With") == "fetch":
+            return jsonify({"error": "forbidden", "message": role_err}), 403
+        return render_template("error.html", title="无权访问", message=role_err + "。"), 403
+
+    environ = _plugin_environ(pid, sub, identity)
     captured: dict = {}
 
     def start_response(status, headers, exc_info=None):
@@ -81,8 +88,39 @@ class Headers:
     """保留占位：插件返回的 header 已是 WSGI 形式，直接透传即可。"""
 
 
-@bp.get("/<pid>/")
-@bp.get("/<pid>")
-@bp.get("/<pid>/<path:sub>")
+def _norm_path(path: str) -> str:
+    """规范化路径用于视图匹配：去掉尾部斜杠，空路径视为根。"""
+    p = "/" + (path or "").strip("/")
+    return p
+
+
+def _role_error(handle, sub: str, identity: dict) -> str:
+    """按 manifest 声明的视图做角色校验。
+
+    宿主层面的强制保护：插件作者声明了 teacher_views / student_views，
+    就意味着"这个入口只给对应角色看"。插件自己漏判时，这里兜住。
+    """
+    if not handle:
+        return ""
+    role = (identity or {}).get("role")
+    if role not in ("teacher", "student"):
+        return "请先登录"
+    path = _norm_path(sub)
+    for view in handle.manifest.teacher_views:
+        if _norm_path(view.path) == path:
+            if role != "teacher":
+                return "该页面仅教师可访问"
+            return ""
+    for view in handle.manifest.student_views:
+        if _norm_path(view.path) == path:
+            if role != "student":
+                return "该页面仅学生可访问"
+            return ""
+    return ""
+
+
+@bp.route("/<pid>/", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+@bp.route("/<pid>", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+@bp.route("/<pid>/<path:sub>", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 def proxy(pid: str, sub: str = ""):
     return dispatch(pid, sub)

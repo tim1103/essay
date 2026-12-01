@@ -271,8 +271,10 @@ def load_plugin(app, registry, pid: str, version: str | None = None) -> PluginHa
     handle = PluginHandle(pid=pid, manifest=manifest, app=plugin_app, ctx=ctx,
                           owned_modules=owned, code_dir=code_dir)
     # 搬运加载期注册的 API（create_app 里调用 expose_api 的那批）
-    for name, fn in ctx.pending_apis().items():
+    pending = ctx.pending_apis()
+    for name, fn in pending.items():
         handle.apis[name] = fn
+    pending.clear()  # 清空：下次升级时由新一批 create_app 重新填
     registry.put(handle)
     return handle
 

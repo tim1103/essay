@@ -40,6 +40,9 @@ def create_app(ctx):
     # ---- 教师端面板（独立整页）----
     @app.get("/panel")
     def panel():
+        # 纵深防御：宿主的代理层已按 manifest 拦角色，这里插件自己再判一次
+        if not ctx.is_teacher:
+            return '<p class="muted">仅教师可查看学情速览。</p>'
         students = ctx.students.list()
         by_class = {}
         for s in students:
@@ -52,7 +55,9 @@ def create_app(ctx):
     # ---- 学生端视图（片段注入主页面）----
     @app.get("/student")
     def student_view():
-        me = ctx.student or {}
+        me = ctx.student
+        if not me:
+            return '<p class="muted">仅学生可查看本页面。</p>'
         conn.execute(
             "INSERT INTO visit (sid, name, at) VALUES (?,?,?)",
             (me.get("id", ""), me.get("name", ""), ctx.now()),

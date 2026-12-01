@@ -1,0 +1,85 @@
+/* 错题本 · 学生端样式
+ *
+ * 兼容性说明：
+ *  - 所有类名统一 wb- 前缀，避免污染主站既有样式（片段注入是同文档）
+ *  - 输入框 font-size:16px —— 小于 16px 部分安卓浏览器会自动放大页面
+ *  - 不用 :has() / aspect-ratio / container query / position:fixed
+ *  - 不设 height / overflow —— 高度与滚动由主站 .plug-view 容器统一负责
+ */
+.wb-tip {
+  margin: 0 0 10px; padding: 8px 10px; font-size: 13px; line-height: 1.5;
+  background: #E6F4F1; color: #0B7285; border-radius: 8px;
+}
+.wb-note {
+  margin: 0 0 10px; padding: 8px 10px; font-size: 12px; line-height: 1.5;
+  background: #FFF8E6; color: #B7791F; border-radius: 8px;
+}
+.wb-form { margin: 0; }
+.wb-field {
+  display: block; margin-bottom: 8px;
+  font-size: 12px; color: var(--muted, #6F7783);
+}
+.wb-field > span { display: block; margin-bottom: 4px; }
+.wb-field input,
+.wb-field select,
+.wb-search {
+  display: block; width: 100%; box-sizing: border-box;
+  font-size: 16px; line-height: 1.4; color: var(--text, #14171C);
+  background: var(--surface, #FFFFFF);
+  border: 1px solid var(--line, #E2E6E6);
+  border-radius: 8px; padding: 8px 10px;
+  -webkit-appearance: none; appearance: none;
+}
+.wb-field select {
+  background-image: none;
+  padding-right: 10px;
+}
+.wb-field input:focus,
+.wb-field select:focus,
+.wb-search:focus {
+  outline: none; border-color: var(--accent, #0B7285);
+}
+.wb-btn {
+  display: inline-block; margin-top: 2px;
+  font-size: 14px; line-height: 1; color: #FFFFFF;
+  background: var(--accent, #0B7285); border: 0; border-radius: 8px;
+  padding: 10px 18px; cursor: pointer;
+}
+.wb-btn:active { opacity: .85; }
+.wb-msg {
+  margin: 8px 0 0; font-size: 12px; line-height: 1.5;
+  color: var(--muted, #6F7783); min-height: 1em;
+}
+.wb-msg.is-ok { color: var(--success, #1B7F45); }
+.wb-msg.is-err { color: var(--danger, #C92A21); }
+.wb-search { margin-bottom: 10px; }
+.wb-list { margin-top: 4px; }
+.wb-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 9px 0; border-bottom: 1px dashed var(--line, #E2E6E6);
+}
+.wb-item:last-child { border-bottom: 0; }
+.wb-item-main { flex: 1 1 auto; min-width: 0; }
+.wb-item-title {
+  font-size: 14px; color: var(--text, #14171C); font-weight: 600;
+  word-wrap: break-word; word-break: break-all;
+}
+.wb-item-meta {
+  margin-top: 3px; font-size: 12px; color: var(--muted, #6F7783);
+  word-wrap: break-word; word-break: break-all;
+}
+.wb-item.is-done .wb-item-title { color: var(--muted, #6F7783); }
+.wb-item.is-done .wb-item-title { text-decoration: line-through; }
+.wb-tag {
+  display: inline-block; margin-right: 6px; padding: 1px 7px;
+  font-size: 11px; font-weight: 400; color: var(--accent, #0B7285);
+  background: #E6F4F1; border-radius: 9px; vertical-align: 1px;
+}
+.wb-toggle {
+  flex: 0 0 auto; font-size: 12px; line-height: 1; color: var(--accent, #0B7285);
+  background: transparent; border: 1px solid var(--line, #E2E6E6);
+  border-radius: 14px; padding: 7px 10px; cursor: pointer;
+  white-space: nowrap;
+}
+.wb-toggle:active { background: #F1F3F7; }
+.wb-empty { margin: 4px 0 0; font-size: 13px; color: var(--muted, #6F7783); }
