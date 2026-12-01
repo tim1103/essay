@@ -12,7 +12,7 @@ from .config import load_config
 from .security import csrf_token, csrf_valid, current_student, current_teacher, hash_password
 from .utils import FORMAT_LABEL, ensure_dir, human_size, parse_ts
 
-__version__ = "1.4.4"
+__version__ = "1.5.0"
 
 _maintenance_started = False
 
@@ -122,6 +122,14 @@ def create_app(config_path: str | None = None) -> Flask:
     app.register_blueprint(teacher_bp)
     app.register_blueprint(teacher_api_bp)
 
+    # ---------------- 插件运行层 ----------------
+    # 必须在 CSRF 守卫之前初始化：插件请求要先缓存 body，
+    # 否则主站解析过 form/json 之后插件就读不到请求体了。
+    if app.config.get("PLUGIN_ENABLED", True):
+        from . import plugins as plugins_mod
+
+        plugins_mod.init_app(app)
+
     # ---------------- 请求钩子 ----------------
     @app.before_request
     def _guard():
@@ -209,6 +217,19 @@ def create_app(config_path: str | None = None) -> Flask:
         return render_template("error.html", title="服务器错误", message="服务器处理出错，请稍后重试。"), 500
 
     _start_maintenance(app)
+
+    # ---------------- 恢复已安装插件 ----------------
+    # 放在 create_app 末尾：此时路由表已固定，插件只进注册表，不需要重启。
+    if app.config.get("PLUGIN_ENABLED", True):
+        try:
+            from . import plugins as plugins_mod
+
+            restored = plugins_mod.restore(app)
+            if restored:
+                print(f"[plugins] 已加载插件：{'、'.join(restored)}", flush=True)
+        except Exception as exc:  # pragma: no cover - 插件起不来不影响主站
+            print(f"[plugins] 插件加载失败：{exc}", flush=True)
+
     return app
 
 

@@ -891,3 +891,49 @@ pre {
 
 /* 文件夹图标（教师端树） */
 .folder-ico { color: #8A6A00; display: inline-flex; }
+
+/* ---------------- 插件视图区（服务端片段注入，不用 iframe） ----------------
+   布局契约与 .list 完全一致：flex item + min-height:0 + 单一纵向滚动容器。
+   min-height:0 必须写 —— flex item 默认 min-height:auto 不收缩，
+   漏写会在部分平板浏览器上表现为「内容溢出但页面不滚动」。
+   插件视图区整体滚动，插件内部不要再嵌套纵向滚动条。 */
+.plug-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 16px 16px;
+}
+
+/* 插件视图内的通用块：与学生端既有卡片语言一致 */
+.plug-view .plug-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.plug-view .plug-card h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--text);
+}
+.plug-view .plug-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 13px;
+}
+.plug-view .plug-kv:last-child { border-bottom: 0; }
+.plug-view .plug-kv span:first-child { color: var(--muted); }
+.plug-view .plug-kv span:last-child { color: var(--text); font-weight: 600; }
+
+/* 侧栏里指向插件独立整页的入口 */
+.s-nav a.plugin-ext::after {
+  content: "↗";
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 4px;
+}

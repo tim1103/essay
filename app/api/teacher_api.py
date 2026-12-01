@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 from flask import Blueprint, Response, current_app, jsonify, request, send_file
 
@@ -1200,3 +1201,204 @@ def api_teacher_stream(file_id: str):
     if not path or not os.path.exists(path):
         abort(404)
     return _stream_response(path, mimetype, filename, inline=True)
+
+
+# ======================= 插件管理 =======================
+# 插件的业务数据一律在插件自己的库里；主库只存元数据（plugins 表）。
+
+def _plugin_registry():
+    from ..plugins import get_registry
+
+    return get_registry()
+
+
+def _plugin_dir_of(pid: str) -> str:
+    return os.path.join(current_app.config["PLUGIN_DIR"], pid)
+
+
+@bp.get("/plugins")
+@teacher_required
+def api_plugins_list():
+    """已安装插件清单（含启用状态、可用版本、运行统计）。"""
+    from ..plugins.loader import plugin_status
+
+    registry = _plugin_registry()
+    known = {r["id"]: dict(r) for r in query("SELECT * FROM plugins")}
+    pids = sorted(set(list(known.keys()) + registry.ids()))
+    out = []
+    for pid in pids:
+        info = plugin_status(current_app, registry, pid)
+        meta = known.get(pid, {})
+        info["db_status"] = meta.get("status", "")
+        info["error"] = meta.get("error", "")
+        info["installed_at"] = meta.get("installed_at", "")
+        out.append(info)
+    return jsonify({"plugins": out})
+
+
+@bp.post("/plugins/install")
+@teacher_required
+def api_plugins_install():
+    """上传插件包并安装 / 升级（无需重启，即刻生效）。"""
+    import hashlib
+
+    from ..plugins.loader import PluginError, install, save_to_db
+
+    upload = request.files.get("file")
+    if upload is None or not (upload.filename or "").strip():
+        return _err("请选择插件包（.zip）")
+    if not upload.filename.lower().endswith(".zip"):
+        return _err("插件包必须是 .zip 压缩包")
+
+    limit = current_app.config.get("PLUGIN_MAX_PACKAGE_BYTES") or 50 * 1024 * 1024
+    tmp_dir = ensure_dir(current_app.config["TMP_DIR"])
+    token = new_id()[:12]
+    tmp_path = os.path.join(tmp_dir, f"plugin_{token}.zip")
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with open(tmp_path, "wb") as out:
+            while True:
+                chunk = upload.stream.read(1024 * 512)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    return _err(f"插件包超过上限（{limit // 1024 // 1024}MB）")
+                digest.update(chunk)
+                out.write(chunk)
+        try:
+            result = install(current_app, _plugin_registry(), Path(tmp_path), upload.filename)
+        except PluginError as exc:
+            audit("plugin_install", f"失败：{exc}")
+            return _err(str(exc), 400)
+        manifest = result["manifest"]
+        save_to_db(current_app, manifest["id"], manifest, digest.hexdigest(), "enabled")
+        audit("plugin_upgrade" if result.get("upgraded") else "plugin_install",
+              f"{manifest['id']} v{manifest['version']}")
+        return _ok(manifest=manifest, version=manifest.get("version", ""),
+                   warnings=result.get("warnings", []),
+                   upgraded=result.get("upgraded", False),
+                   previous_version=result.get("previous_version"))
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+@bp.post("/plugins/<pid>/enable")
+@teacher_required
+def api_plugin_enable(pid: str):
+    from ..plugins.loader import PluginError, save_to_db, set_enabled
+
+    try:
+        result = set_enabled(current_app, _plugin_registry(), pid, True)
+    except PluginError as exc:
+        return _err(str(exc), 400)
+    audit("plugin_enable", pid)
+    return _ok(**result)
+
+
+@bp.post("/plugins/<pid>/disable")
+@teacher_required
+def api_plugin_disable(pid: str):
+    from ..plugins.loader import set_enabled, save_to_db
+
+    result = set_enabled(current_app, _plugin_registry(), pid, False)
+    save_to_db(current_app, pid, {}, "", "disabled")
+    audit("plugin_disable", pid)
+    return _ok(**result)
+
+
+@bp.post("/plugins/<pid>/rollback")
+@teacher_required
+def api_plugin_rollback(pid: str):
+    from ..plugins.loader import PluginError, rollback, save_to_db
+
+    version = str((_body().get("version") or "").strip())
+    if not version:
+        return _err("缺少 version")
+    try:
+        result = rollback(current_app, _plugin_registry(), pid, version)
+    except PluginError as exc:
+        return _err(str(exc), 400)
+    save_to_db(current_app, pid, result["manifest"], "", "enabled")
+    audit("plugin_rollback", f"{pid} → {version}")
+    return _ok(version=version)
+
+
+@bp.post("/plugins/<pid>/uninstall")
+@teacher_required
+def api_plugin_uninstall(pid: str):
+    from ..plugins.loader import uninstall
+
+    purge = bool(_body().get("purge_data"))
+    result = uninstall(current_app, _plugin_registry(), pid, purge_data=purge)
+    execute("DELETE FROM plugins WHERE id=?", (pid,))
+    audit("plugin_uninstall", f"{pid}（{'连同数据' if purge else '保留数据'}）")
+    return _ok(**result)
+
+
+@bp.get("/plugins/<pid>/log")
+@teacher_required
+def api_plugin_log(pid: str):
+    """查看插件日志尾部。"""
+    path = os.path.join(_plugin_dir_of(pid), "logs", "plugin.log")
+    if not os.path.isfile(path):
+        return jsonify({"lines": []})
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.readlines()[-200:]
+    return jsonify({"lines": [ln.rstrip("\n") for ln in lines]})
+
+
+# ---- 插件管控项（教师端「功能管控」页用） ----
+
+@bp.get("/plugins/controls")
+@teacher_required
+def api_plugin_controls():
+    """插件声明的管控项及当前值（值存插件自己的库）。"""
+    registry = _plugin_registry()
+    out = []
+    for handle, ctrl in registry.controls():
+        try:
+            value = handle.ctx.settings.get(ctrl.key, ctrl.default)
+        except Exception:
+            value = ctrl.default
+        out.append({
+            "pid": handle.pid, "plugin": handle.name,
+            "key": ctrl.key, "label": ctrl.label, "desc": ctrl.desc,
+            "type": ctrl.type, "default": ctrl.default, "value": value,
+            "min": ctrl.min, "max": ctrl.max,
+        })
+    return jsonify({"controls": out})
+
+
+@bp.put("/plugins/controls")
+@teacher_required
+def api_plugin_controls_set():
+    """修改插件管控项的取值（写入插件自己的库）。"""
+    body = _body()
+    pid = str(body.get("pid") or "").strip()
+    key = str(body.get("key") or "").strip()
+    if not pid or not key:
+        return _err("缺少 pid 或 key")
+    handle = _plugin_registry().get(pid)
+    if handle is None:
+        return _err("插件未安装或已停用", 404)
+    ctrl = next((c for c in handle.manifest.controls if c.key == key), None)
+    if ctrl is None:
+        return _err("该插件没有这个管控项", 404)
+    value = body.get("value")
+    if ctrl.type == "bool":
+        value = bool(value)
+    elif ctrl.type == "int":
+        try:
+            value = max(ctrl.min, min(ctrl.max, int(value)))
+        except (TypeError, ValueError):
+            return _err("取值必须是整数")
+    else:
+        value = str(value)[:2000]
+    handle.ctx.settings.set(key, value)
+    audit("settings_update", f"plugin:{pid}:{key}={value}")
+    return _ok(pid=pid, key=key, value=value)

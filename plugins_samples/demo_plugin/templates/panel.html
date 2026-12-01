@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学情速览 · 插件面板</title>
+<style>
+  :root {
+    --bg: #F1F3F7; --surface: #FFFFFF; --line: #E2E6E6;
+    --text: #14171C; --muted: #6F7783; --accent: #0B7285;
+    --danger: #C92A21; --success: #1B7F45;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC",
+                 "Microsoft YaHei", sans-serif; font-size: 14px;
+  }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .back {
+    color: var(--accent); text-decoration: none; font-size: 13px;
+    border: 1px solid var(--line); background: var(--surface);
+    padding: 6px 12px; border-radius: 8px;
+  }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 10px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+  }
+  .kpi { display: flex; gap: 24px; flex-wrap: wrap; }
+  .kpi b { display: block; font-size: 24px; color: var(--accent); line-height: 1.2; }
+  .kpi span { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .muted { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>学情速览</h1>
+  <a class="back" href="/teacher/plugins">← 返回插件管理</a>
+</div>
+
+<div class="card">
+  <h2>总览</h2>
+  <div class="kpi">
+    <div><b>{{ students|length }}</b><span>在读学生</span></div>
+    <div><b>{{ by_class|length }}</b><span>班级数</span></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>班级分布</h2>
+  <table>
+    <thead><tr><th>班级</th><th style="width:100px">人数</th></tr></thead>
+    <tbody>
+    {% for name, n in by_class.items()|sort %}
+      <tr><td>{{ name }}</td><td>{{ n }}</td></tr>
+    {% else %}
+      <tr><td colspan="2" class="muted">还没有学生</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>学生名单</h2>
+  <table>
+    <thead><tr><th style="width:110px">学号</th><th>姓名</th><th style="width:120px">班级</th></tr></thead>
+    <tbody>
+    {% for s in students %}
+      <tr><td>{{ s.id }}</td><td>{{ s.name }}</td><td>{{ s.class_name or '未分班' }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">还没有学生</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+</body>
+</html>

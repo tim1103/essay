@@ -148,6 +148,12 @@ ACTION_LABEL = {
     "settings_update": "修改管控设置",
     "recycle_empty": "清空回收站",
     "stats_export": "导出统计",
+    "plugin_install": "安装插件",
+    "plugin_upgrade": "升级插件",
+    "plugin_enable": "启用插件",
+    "plugin_disable": "停用插件",
+    "plugin_uninstall": "卸载插件",
+    "plugin_rollback": "回滚插件",
 }
 
 

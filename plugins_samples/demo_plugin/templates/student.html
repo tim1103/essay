@@ -1,0 +1,16 @@
+<div class="plug-card">
+  <h3>我的学情</h3>
+  <div class="plug-kv"><span>学号</span><span>{{ me.id or '—' }}</span></div>
+  <div class="plug-kv"><span>姓名</span><span>{{ me.name or '—' }}</span></div>
+  <div class="plug-kv"><span>班级</span><span>{{ me.class_name or '未分班' }}</span></div>
+  <div class="plug-kv"><span>同班同学</span><span>{{ classmates|length }} 人</span></div>
+</div>
+
+<div class="plug-card">
+  <h3>本插件的数据</h3>
+  <p class="muted" style="margin:0 0 8px;font-size:12px;color:var(--muted)">
+    下面两个数字来自插件自己的数据库（<code>plugin.db</code>），与主库无关，卸载插件也不会丢。
+  </p>
+  <div class="plug-kv"><span>全班累计访问</span><span>{{ visits }}</span></div>
+  <div class="plug-kv"><span>我的访问次数</span><span>{{ mine }}</span></div>
+</div>

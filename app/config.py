@@ -95,6 +95,12 @@ def load_config(ini_path: str | None = None) -> dict:
 
         "MAX_CONTENT_LENGTH": _int(get("limits", "max_zip_mb", 1024), 1024) * MB + 16 * MB,
         "JSON_AS_ASCII": False,
+
+        # ---- 插件 ----
+        "PLUGIN_DIR": os.path.join(data_dir, "plugins"),
+        "PLUGIN_ENABLED": _bool(get("plugin", "enabled", True), True),
+        "PLUGIN_MAX_PACKAGE_MB": _int(get("plugin", "max_package_mb", 50), 50),
+        "PLUGIN_MAX_PACKAGE_BYTES": _int(get("plugin", "max_package_mb", 50), 50) * MB,
     }
     os.makedirs(cfg["DB_DIR"], exist_ok=True)
     return cfg

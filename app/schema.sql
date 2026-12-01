@@ -218,3 +218,20 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
   created_at  TEXT NOT NULL,
   expires_at  TEXT NOT NULL
 );
+
+-- ============ 插件注册表（仅元数据；插件业务数据一律放插件自己的库） ============
+CREATE TABLE IF NOT EXISTS plugins (
+  id              TEXT PRIMARY KEY,              -- 与 manifest.id 一致
+  name            TEXT NOT NULL,
+  version         TEXT NOT NULL,
+  author          TEXT,
+  description     TEXT,
+  manifest_json   TEXT NOT NULL,                -- manifest 快照
+  package_sha256  TEXT,                        -- 安装包哈希（审计 / 白名单）
+  status          TEXT NOT NULL DEFAULT 'enabled',  -- enabled / disabled / error
+  exec_mode       TEXT NOT NULL DEFAULT 'inprocess', -- inprocess / subprocess（预留）
+  error           TEXT,                        -- 最近一次加载错误
+  installed_at    TEXT NOT NULL,
+  updated_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_plugins_status ON plugins(status);

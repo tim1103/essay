@@ -1,0 +1,33 @@
+{
+  "id": "demo_plugin",
+  "name": "学情速览",
+  "version": "1.0.0",
+  "author": "学情中心",
+  "description": "示例插件：班级学情速览。演示读取学生名单、数据写入插件自己的数据库、对外提供 API、声明管控开关。",
+  "entry": "plugin:create_app",
+  "permissions": ["students.read", "audit.write"],
+  "apis": [
+    {
+      "name": "summarize",
+      "desc": "返回某班（或全体）学生人数与班级列表",
+      "params": { "class_name": "string?" }
+    }
+  ],
+  "teacher_views": [
+    { "key": "main", "title": "学情速览", "path": "/panel", "mode": "page", "order": 10 }
+  ],
+  "student_views": [
+    { "key": "main", "title": "我的学情", "path": "/student", "mode": "inline",
+      "visible_control": "enabled", "order": 10 }
+  ],
+  "controls": [
+    {
+      "key": "enabled",
+      "label": "启用「我的学情」",
+      "desc": "关闭后学生端不再出现该入口（改动即时生效）",
+      "type": "bool",
+      "default": true
+    }
+  ],
+  "requirements": ["Flask>=3.0"]
+}
