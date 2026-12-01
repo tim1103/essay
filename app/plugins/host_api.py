@@ -179,6 +179,9 @@ class PluginContext:
 
         self._local = threading.local()
         self._logger = _make_logger(self.dir / "logs" / "plugin.log")
+        # 加载期注册的 API（实例级，不是线程局部：create_app 与 loader 搬运
+        # 可能不在同一个线程里跑）
+        self._pending_apis: dict = {}
         self._extra_controls: list = []
         self._extra_student_views: list = []
         self._extra_teacher_views: list = []
@@ -322,22 +325,23 @@ class PluginContext:
     # ---------------- 对外暴露 API / 注册 UI 声明 ----------------
 
     def expose_api(self, name: str, fn) -> None:
-        """把一个函数暴露为插件 API，供其它插件调用。"""
+        """把一个函数暴露为插件 API，供其它插件调用。
+
+        注意：加载期（create_app 内）调用时，注册表里往往还没有本插件的 handle；
+        热升级时注册表里又还留着**即将被替换的旧 handle**。两种情况都会让
+        "直接写 handle.apis" 落空或写错对象，所以统一先记到 ctx 自己的待搬运表，
+        由 loader 在装载完成后搬到**新 handle** 上。
+        """
         if not callable(fn):
             raise TypeError("expose_api 的第二个参数必须是可调用对象")
+        self._pending_apis[name] = fn
         handle = self.registry.get(self.id)
-        if handle is None:
-            # 加载期调用：先记到上下文上，loader 稍后搬运到 handle
-            table = getattr(self._local, "pending_apis", None)
-            if table is None:
-                table = {}
-                self._local.pending_apis = table
-            table[name] = fn
-            return
-        handle.apis[name] = fn
+        if handle is not None:
+            handle.apis[name] = fn
 
     def pending_apis(self) -> dict:
-        return getattr(self._local, "pending_apis", None) or {}
+        """加载期注册的 API（loader 装载完成后搬运到新 handle）。"""
+        return self._pending_apis
 
     def register_control(self, key: str, label: str, desc: str = "",
                         type: str = "bool", default=True) -> None:

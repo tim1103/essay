@@ -13,5 +13,8 @@ logs/*.log
 .DS_Store
 # 插件运行数据（插件代码 / 插件自己的库 / 日志）
 data/plugins/
+# 主库文件（运行时生成）
+data/*.db
+data/*.sqlite3
 # 插件包产物
 *.zip

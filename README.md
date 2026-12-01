@@ -140,8 +140,9 @@ essay_platform/
 教师端新增「插件」页：**上传一个 ZIP 插件包即可安装，立即生效，无需重启服务器**。
 
 ```bash
-# 打包示例插件
-cd plugins_samples/demo_plugin && zip -r ../../demo_plugin.zip . -x "*.pyc" "*__pycache__*"
+# 打包示例插件（仓库自带打包脚本，自动排除 __pycache__）
+python3 scripts/package_plugin.py wrongbook
+python3 scripts/package_plugin.py demo_plugin
 ```
 
 然后教师登录 →「插件」→「上传插件包」。
@@ -158,7 +159,25 @@ cd plugins_samples/demo_plugin && zip -r ../../demo_plugin.zip . -x "*.pyc" "*__
 | 升级回滚 | 新版本加载成功才切换，失败保留旧版本；历史版本可回滚 |
 | 依赖 | 不新增任何第三方依赖；插件只能用主机已装库（内网不执行 pip） |
 
-开发文档见 **[`docs/插件开发手册.md`](docs/插件开发手册.md)**，可运行示例见 `plugins_samples/demo_plugin/`。
+开发文档见 **[`docs/插件开发手册.md`](docs/插件开发手册.md)**。
+
+**两个可直接运行的示例插件**：
+
+| 示例 | 目录 | 演示什么 |
+|---|---|---|
+| ① 学情速览 | `plugins_samples/demo_plugin/` | 最小骨架：读学生名单、写自己的库、暴露 API、双端视图、开关控显隐 |
+| ② 错题本 | `plugins_samples/wrongbook/` | 完整业务：双向数据流、跨插件调用、bool/int/text 三种管控项、学生端 fetch 交互、平台管控叠加、CSV 导出 |
+
+装上两个后，教师端「错题本」面板里能看到 `调用 demo_plugin.summarize() → 成功：12 名学生 / 2 个班级`，
+那是跨插件调用的现场。
+
+其它辅助脚本：
+
+```bash
+python3 scripts/plugin_test.py       # 插件系统端到端自检（73 项）
+python3 scripts/plugin_shots.py      # 插件界面截图
+python3 scripts/package_plugin.py X  # 打包插件目录为可上传的 ZIP
+```
 
 
 ## 4. 关键实现说明

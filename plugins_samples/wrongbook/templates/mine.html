@@ -1,0 +1,84 @@
+{# 学生端视图：服务端渲染的 HTML 片段，由主站内联到学生端页面（不使用 iframe）。
+   兼容性红线：不写 inline <script>、不写 on* 事件属性、不用 100vh / position:fixed、
+   不嵌套纵向滚动容器、不用外部资源。交互全在 static/wrongbook.js 里。 #}
+<div class="plug-card" id="wb-root" data-csrf="{{ csrf }}">
+  <h3>我的错题</h3>
+
+  {% if tip %}
+  <p class="wb-tip">{{ tip }}</p>
+  {% endif %}
+
+  {% if not list_on %}
+  <p class="wb-note">
+    平台当前关闭了「文件列表」，错题本是独立功能，不受影响。
+  </p>
+  {% endif %}
+
+  <div class="plug-kv"><span>今日已记录</span><span>{{ today }} / {{ limit }} 条</span></div>
+  <div class="plug-kv"><span>错题总数</span><span>{{ items|length }} 条</span></div>
+  <div class="plug-kv"><span>待攻克</span><span>{{ items|selectattr('mastered', 'equalto', 0)|list|length }} 条</span></div>
+</div>
+
+<div class="plug-card">
+  <h3>记一条错题</h3>
+  <form id="wb-form" class="wb-form" autocomplete="off">
+    <label class="wb-field">
+      <span>科目</span>
+      <input type="text" name="subject" maxlength="40" placeholder="例：数学">
+    </label>
+    <label class="wb-field">
+      <span>知识点</span>
+      <input type="text" name="knowledge" maxlength="60" placeholder="例：函数单调性">
+    </label>
+    <label class="wb-field">
+      <span>错因</span>
+      <select name="level">
+        {% for k, v in levels.items() %}
+        <option value="{{ k }}">{{ v }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="wb-field wb-field-wide">
+      <span>备注</span>
+      <input type="text" name="reason" maxlength="200" placeholder="选填，写清楚当时卡在哪一步">
+    </label>
+    <button type="submit" class="wb-btn">保存错题</button>
+  </form>
+  <p id="wb-msg" class="wb-msg"></p>
+</div>
+
+<div class="plug-card">
+  <h3>错题清单</h3>
+  {% if allow_search %}
+  <input type="search" id="wb-search" class="wb-search"
+         placeholder="搜索科目 / 知识点 / 备注" maxlength="40">
+  {% else %}
+  {# 平台关了搜索，插件同步不给搜索框（两层管控叠加的直观体现） #}
+  <p class="wb-note">平台当前关闭了搜索，本插件的搜索框同步隐藏。</p>
+  {% endif %}
+
+  <div id="wb-list" class="wb-list">
+    {% for it in items %}
+    <div class="wb-item{% if it.mastered %} is-done{% endif %}" data-id="{{ it.id }}">
+      <div class="wb-item-main">
+        <div class="wb-item-title">
+          {% if it.subject %}<span class="wb-tag">{{ it.subject }}</span>{% endif %}
+          {{ it.knowledge or it.subject or '(未命名)' }}
+        </div>
+        <div class="wb-item-meta">
+          {{ levels.get(it.level, '') }}{% if it.reason %} · {{ it.reason }}{% endif %}
+        </div>
+      </div>
+      <button type="button" class="wb-toggle" data-id="{{ it.id }}">
+        {{ '已掌握' if it.mastered else '标记已掌握' }}
+      </button>
+    </div>
+    {% else %}
+    <p class="wb-empty">还没有错题记录 —— 这说明你最近很棒。</p>
+    {% endfor %}
+  </div>
+</div>
+
+{# 同源静态资源：主站 CSP 是 script-src 'self'，同源脚本可以正常执行 #}
+<link rel="stylesheet" href="{{ css_url }}">
+<script src="{{ script_url }}" defer></script>

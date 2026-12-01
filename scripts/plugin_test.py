@@ -196,6 +196,94 @@ enabled = 1
     check("升级成功", r.status_code == 200 and j.get("version") == "1.1.0", j)
     check("注册表已是新版本", registry.get("demo_plugin").version == "1.1.0")
     check("升级后插件页仍可访问", teacher.get("/plug/demo_plugin/panel").status_code == 200)
+    # 回归：热升级曾把 expose_api 注册到「即将被替换的旧 handle」上，导致 API 全丢
+    check("升级后插件暴露的 API 仍在", "summarize" in registry.get("demo_plugin").apis,
+          sorted(registry.get("demo_plugin").apis.keys()))
+
+    print("\n[12b] 第二个示例插件（错题本）：双向数据流 / 跨插件调用 / 三种管控项")
+    wb = Path(BASE) / "plugins_samples" / "wrongbook"
+    r = upload(teacher, make_zip(wb, "1.0.0"), "wrongbook.zip")
+    j = r.get_json() or {}
+    check("错题本安装成功", r.status_code == 200 and j.get("manifest", {}).get("id") == "wrongbook", j)
+    check("错题本已登记", "wrongbook" in registry.ids(), registry.ids())
+
+    # --- 学生端片段注入 ---
+    r = student.get("/?tab=plug_wrongbook_mine")
+    html = r.get_data(as_text=True)
+    check("错题本学生端 tab 200", r.status_code == 200, r.status_code)
+    check("错题本片段已内联", "我的错题" in html, html[:200])
+    check("错题本片段无 iframe", "<iframe" not in html)
+    check("错题本脚本同源", "/plug/wrongbook/static/wrongbook.js" in html)
+    check("错题本样式同源", "/plug/wrongbook/static/wrongbook.css" in html)
+    check("提示文案来自 text 管控项", "把错题整理下来" in html)
+
+    # --- 双向数据流：学生写入 → 教师端聚合 ---
+    r = student.post("/plug/wrongbook/api/items",
+                     json={"subject": "数学", "knowledge": "函数单调性",
+                           "reason": "导数符号判断错了", "level": 2},
+                     headers={"X-CSRF-Token": csrf(student), "Content-Type": "application/json"})
+    check("学生新增错题 200", r.status_code == 200, r.get_data(as_text=True)[:200])
+    r = teacher.get("/plug/wrongbook/dashboard")
+    html = r.get_data(as_text=True)
+    check("教师端能聚合到学生写入的错题", "函数单调性" in html, html[:200])
+    check("知识点分布已统计", "知识点分布" in html)
+
+    # --- 标记已掌握 ---
+    r = student.get("/plug/wrongbook/api/items")
+    items = (r.get_json() or {}).get("items", [])
+    check("学生能查到自己的错题", len(items) >= 1, items)
+    if items:
+        r = student.post("/plug/wrongbook/api/items/%d/mastered" % items[0]["id"],
+                         headers={"X-CSRF-Token": csrf(student)})
+        check("标记已掌握 200", r.status_code == 200 and (r.get_json() or {}).get("mastered") == 1,
+              r.get_data(as_text=True)[:200])
+
+    # --- 角色隔离（宿主代理层按 manifest 强制） ---
+    r = student.get("/plug/wrongbook/dashboard")
+    check("学生访问教师面板被拒 403", r.status_code == 403, r.status_code)
+    r = teacher.get("/plug/wrongbook/mine")
+    check("教师访问学生视图被拒 403", r.status_code == 403, r.status_code)
+
+    # --- 跨插件调用（错题本 → 学情速览） ---
+    r = teacher.get("/plug/wrongbook/dashboard")
+    html = r.get_data(as_text=True)
+    check("跨插件调用成功", "成功：" in html, html[-600:])
+    stats = registry.call("wrongbook", "knowledge_stats")
+    check("错题本暴露的 API 可被调用", isinstance(stats, list) and len(stats) >= 1, stats)
+    mine = registry.call("wrongbook", "list_items", student_id="2023001")
+    check("按学号查错题 API 生效", len(mine) >= 1, mine)
+
+    # --- 三种管控项类型 ---
+    for key, value in (("enabled", True), ("daily_limit", 20), ("tip", "测试提示文案")):
+        r = teacher.put("/api/plugins/controls",
+                        json={"pid": "wrongbook", "key": key, "value": value},
+                        headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+        check("管控项 %s 写入 200" % key, r.status_code == 200, r.get_data(as_text=True)[:150])
+    r = student.get("/?tab=plug_wrongbook_mine")
+    check("text 管控项即时生效", "测试提示文案" in r.get_data(as_text=True))
+
+    # --- int 管控项真的拦得住 ---
+    teacher.put("/api/plugins/controls",
+                json={"pid": "wrongbook", "key": "daily_limit", "value": 1},
+                headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    r = student.post("/plug/wrongbook/api/items",
+                     json={"subject": "物理", "knowledge": "牛顿第二定律"},
+                     headers={"X-CSRF-Token": csrf(student), "Content-Type": "application/json"})
+    check("超出每日上限被拦截 429", r.status_code == 429, r.status_code)
+    teacher.put("/api/plugins/controls",
+                json={"pid": "wrongbook", "key": "daily_limit", "value": 20},
+                headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+
+    # --- CSV 导出 ---
+    r = teacher.get("/plug/wrongbook/export.csv")
+    check("CSV 导出 200", r.status_code == 200, r.status_code)
+    check("CSV 含中文表头", "知识点" in r.get_data(as_text=True))
+
+    # --- 错题本热升级后 API 不能丢 ---
+    r = upload(teacher, make_zip(wb, "1.1.0"), "wrongbook.zip")
+    check("错题本热升级成功", r.status_code == 200, r.get_data(as_text=True)[:200])
+    apis = sorted(registry.get("wrongbook").apis.keys())
+    check("错题本升级后暴露的 API 仍在", set(apis) >= {"list_items", "knowledge_stats"}, apis)
 
     print("\n[13] 停用 / 启用")
     r = teacher.post("/api/plugins/demo_plugin/disable", headers={"X-CSRF-Token": csrf(teacher)})
@@ -217,6 +305,10 @@ enabled = 1
                      headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
     check("卸载 200", r.status_code == 200, r.get_data(as_text=True)[:200])
     check("卸载后路由 404", teacher.get("/plug/demo_plugin/panel").status_code == 404)
+    r = teacher.post("/api/plugins/wrongbook/uninstall", json={"purge_data": False},
+                     headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    check("错题本卸载 200", r.status_code == 200, r.get_data(as_text=True)[:200])
+    check("错题本卸载后路由 404", teacher.get("/plug/wrongbook/dashboard").status_code == 404)
     r = teacher.get("/api/plugins")
     check("插件清单已为空", len((r.get_json() or {}).get("plugins", [])) == 0, r.get_data(as_text=True))
 
