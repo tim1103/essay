@@ -24,6 +24,7 @@ PERMISSIONS = {
     "settings.write": "修改平台平台管控开关",
     "audit.write": "写平台审计日志",
     "files.read": "读取平台文件元信息",
+    "notify.push": "向学生推送消息通知",
 }
 
 # 管控项类型
