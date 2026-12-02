@@ -90,6 +90,78 @@
     });
   });
 
+  /* ---------------- 消息中心 ---------------- */
+  function markMsgRead(id) {
+    return fetch('/api/my/messages/' + id + '/read', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'fetch' }
+    }).then(function (r) {
+      if (!r.ok) throw new Error('failed');
+      return r.json();
+    });
+  }
+
+  // 点「查看」：先记已读，再跳转（keepback 保证页面立刻跳走时请求也不丢）
+  Array.prototype.forEach.call(document.querySelectorAll('[data-msg-link]'), function (a) {
+    a.addEventListener('click', function (e) {
+      var id = a.getAttribute('data-msg-link');
+      var item = a.closest('.msg-item');
+      var href = a.getAttribute('href');
+      e.preventDefault();
+      fetch('/api/my/messages/' + id + '/read', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'fetch' }
+      }).then(function () {
+        if (item) item.classList.remove('unread');
+        window.location.href = href;
+      }).catch(function () {
+        window.location.href = href;
+      });
+    });
+  });
+
+  // 点「知道了」：只标已读
+  Array.prototype.forEach.call(document.querySelectorAll('[data-msg-read]'), function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-msg-read');
+      var item = btn.closest('.msg-item');
+      btn.disabled = true;
+      markMsgRead(id).then(function () {
+        if (item) item.classList.remove('unread');
+        window.appToast('已标记为已读');
+        setTimeout(function () { location.reload(); }, 500);
+      }).catch(function () {
+        window.appToast('操作失败，请重试');
+        btn.disabled = false;
+      });
+    });
+  });
+
+  // 一键已读
+  var readAll = document.getElementById('msg-readall');
+  if (readAll) {
+    readAll.addEventListener('click', function () {
+      readAll.disabled = true;
+      fetch('/api/my/messages/read-all', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'fetch' }
+      }).then(function (r) {
+        if (!r.ok) throw new Error('failed');
+        return r.json();
+      }).then(function () {
+        window.appToast('已全部标记为已读');
+        setTimeout(function () { location.reload(); }, 500);
+      }).catch(function () {
+        window.appToast('操作失败，请重试');
+        readAll.disabled = false;
+      });
+    });
+  }
+
   /* ---------------- viewport 高度修正（100dvh 兜底） ---------------- */
   function fixHeight() {
     var h = window.visualViewport ? window.visualViewport.height : window.innerHeight;

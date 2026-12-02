@@ -115,4 +115,39 @@
         .catch(function (err) { toast(err.message, 'err'); });
     }
   });
+
+  /* ---------------- 插件推送记录 ---------------- */
+  var pushBody = document.getElementById('push-body');
+  if (pushBody) {
+    api('GET', '/api/plugins/messages?limit=50')
+      .then(function (j) {
+        var rows = j.messages || [];
+        if (!rows.length) {
+          pushBody.innerHTML = '<p class="hint-text">还没有插件推送过消息。插件调用 '
+            + '<code>ctx.notify.push()</code> 后，这里会出现推送记录（收件人数 / 已读人数）。</p>';
+          return;
+        }
+        var html = '<div class="table-wrap"><table class="data"><thead><tr>'
+          + '<th>插件</th><th>标题</th><th style="width:90px">收件人</th>'
+          + '<th style="width:90px">已读</th><th style="width:150px">时间</th>'
+          + '</tr></thead><tbody>';
+        rows.forEach(function (m) {
+          var read = (m.recipients || 0) - (m.unread || 0);
+          html += '<tr>'
+            + '<td><div class="key-name">' + esc(m.source_name || m.source_id || m.source) + '</div>'
+            + '<div class="key-desc">' + esc(m.source_id || '') + '</div></td>'
+            + '<td><div class="key-name">' + esc(m.title) + '</div>'
+            + (m.body ? '<div class="key-desc">' + esc(m.body) + '</div>' : '') + '</td>'
+            + '<td>' + (m.recipients || 0) + ' 人</td>'
+            + '<td>' + read + ' / ' + (m.recipients || 0) + '</td>'
+            + '<td><span class="key-desc">' + esc(m.created_at || '') + '</span></td>'
+            + '</tr>';
+        });
+        html += '</tbody></table></div>';
+        pushBody.innerHTML = html;
+      })
+      .catch(function (err) {
+        pushBody.innerHTML = '<p class="hint-text">加载失败：' + esc(err.message) + '</p>';
+      });
+  }
 })();

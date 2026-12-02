@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>通知推送台</title>
+<style>
+  :root {
+    --bg: #F1F3F7; --surface: #FFFFFF; --line: #E2E6E6;
+    --text: #14171C; --muted: #6F7783; --accent: #0B7285;
+    --danger: #C92A21; --success: #1B7F45;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC",
+                 "Microsoft YaHei", sans-serif; font-size: 14px;
+  }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .back {
+    color: var(--accent); text-decoration: none; font-size: 13px;
+    border: 1px solid var(--line); background: var(--surface);
+    padding: 6px 12px; border-radius: 8px;
+  }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 10px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+  }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input, select, textarea {
+    width: 100%; padding: 8px 10px; font-size: 13px; font-family: inherit;
+    border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text);
+  }
+  textarea { min-height: 70px; resize: vertical; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button {
+    margin-top: 12px; padding: 9px 18px; font-size: 14px; font-weight: 600;
+    border: none; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: .6; cursor: default; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .hint {
+    background: var(--accent-soft, #E7F2F5); border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px 12px; font-size: 12.5px;
+    color: var(--text-2); line-height: 1.7; margin-bottom: 10px;
+  }
+  .hint code { background: rgba(11,114,133,.10); padding: 1px 5px; border-radius: 4px; }
+  .ok { color: var(--success); }
+</style>
+</head>
+<body>
+<div id="nd-root" data-csrf="{{ csrf }}">
+<div class="top">
+  <h1>通知推送台</h1>
+  <a class="back" href="/teacher/plugins">← 返回插件管理</a>
+</div>
+
+<div class="card">
+  <h2>推送一条消息</h2>
+  <p class="hint">
+    推出去的消息会出现在学生端<b>消息中心</b>，与「新文件 / 新成绩」归在一起计数；
+    侧栏红点同步变化。插件内部只是调用了
+    <code>ctx.notify.push(title, body, students=..., link=..., level=...)</code>。
+  </p>
+
+  <label>标题</label>
+  <input id="title" value="本周有新的作文批改报告" maxlength="200">
+
+  <label>正文</label>
+  <textarea id="body">点击查看老师对你的最新批改详情。&#10;本次重点：结构完整度与细节描写。</textarea>
+
+  <div class="row2">
+    <div>
+      <label>收件范围</label>
+      <select id="scope">
+        <option value="all">全体学生</option>
+        <option value="class">指定班级</option>
+        <option value="student">指定学生</option>
+      </select>
+    </div>
+    <div>
+      <label>班级</label>
+      <select id="className">
+        {% for c in classes %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="row2">
+    <div>
+      <label>学生</label>
+      <select id="studentId">
+        {% for s in students %}
+        <option value="{{ s.id }}">{{ s.name }}（{{ s.id }} · {{ s.class_name or '未分班' }}）</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label>级别</label>
+      <select id="level">
+        <option value="info" {% if level == 'info' %}selected{% endif %}>info 普通</option>
+        <option value="warn" {% if level == 'warn' %}selected{% endif %}>warn 重要</option>
+        <option value="urgent" {% if level == 'urgent' %}selected{% endif %}>urgent 紧急</option>
+      </select>
+    </div>
+  </div>
+
+  <label>跳转链接（站内相对路径）</label>
+  <input id="link" value="/plug/notify_demo/inbox" maxlength="200">
+
+  <button type="button" id="send">推送给学生</button>
+  <span id="result" class="muted"></span>
+</div>
+
+<div class="card">
+  <h2>推送台账（本插件自己的库）</h2>
+  <table>
+    <thead><tr><th>时间</th><th>标题</th><th style="width:120px">对象</th><th style="width:70px">人数</th></tr></thead>
+    <tbody>
+    {% for l in logs %}
+      <tr>
+        <td><span class="muted">{{ l.created_at }}</span></td>
+        <td>{{ l.title }}</td>
+        <td>{{ l.target }}</td>
+        <td>{{ l.recipients }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">还没有推送记录</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+</div><!-- /#nd-root -->
+
+{# 主站 CSP 为 script-src 'self'：不允许 inline <script>，交互放在外部文件里 #}
+<script src="{{ script_url }}" defer></script>
+</body>
+</html>

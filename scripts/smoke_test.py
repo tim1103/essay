@@ -487,6 +487,124 @@ port = 8123
     html = r.get_data(as_text=True)
     check("空公告不显示假预览", "ann-preview" not in html or "暂无公告" not in html, "空公告仍显示预览条")
 
+    # ---------------- [12b] 消息中心（插件推送 + 新文件 + 新成绩） ----------------
+    print("\n[12b] 消息中心：三类消息聚合")
+    stu3 = app.test_client()
+    stu3.get("/login")
+    stu3.post("/login", data={"_csrf": csrf(stu3), "sid": "2023001", "password": "stu12345"})
+
+    # 12b.1 侧栏提示行改成「几条新消息未读」，并指向消息中心
+    r = stu3.get("/")
+    html = r.get_data(as_text=True)
+    check("侧栏提示行改为新消息未读", "条新消息未读" in html, html[:0])
+    check("侧栏提示行指向消息中心", "tab=messages" in html, "未指向消息中心")
+    check("侧栏有「消息」入口", ">消息<" in html.replace(" ", ""), "缺少消息入口")
+
+    # 12b.2 未读计数含三类来源
+    r = stu3.get("/api/my/unread-count")
+    j = r.get_json() or {}
+    check("未读接口返回分项计数",
+          {"count", "file", "grade", "plugin"} <= set(j.keys()), j)
+    check("未读数 = 文件+成绩+插件",
+          j.get("count") == (j.get("file", 0) + j.get("grade", 0) + j.get("plugin", 0)), j)
+
+    # 12b.3 消息中心页面有三分区
+    r = stu3.get("/?tab=messages")
+    html = r.get_data(as_text=True)
+    check("消息中心 200", r.status_code == 200, r.status_code)
+    check("消息中心含插件消息分区", "插件消息" in html, html[:0])
+    check("消息中心含新文件分区", "新文件" in html, html[:0])
+    check("消息中心含新成绩分区", "新成绩" in html, html[:0])
+
+    # 12b.4 消息中心 API 结构
+    r = stu3.get("/api/my/messages")
+    j = r.get_json() or {}
+    check("消息中心 API 返回分区", len(j.get("sections", [])) == 3, j)
+    keys = [s.get("key") for s in j.get("sections", [])]
+    check("分区键为 plugin/file/grade", keys == ["plugin", "file", "grade"], keys)
+
+    # 12b.5 新文件未读进消息中心（学生 2023001 有一份未读报告）
+    file_sec = next((s for s in j["sections"] if s["key"] == "file"), None)
+    check("新文件未读计入消息中心", (file_sec or {}).get("count", 0) >= 1, file_sec)
+
+    # 12b.6 插件推送 → 学生端出现消息 + 未读数增加
+    from app.messages import push_notice
+    with app.app_context():
+        push_id = push_notice(source="plugin", source_id="demo_plugin",
+                              source_name="学情速览", title="插件推送的测试消息",
+                              body="正文内容", link="/plug/demo_plugin/student",
+                              level="warn", student_ids=["2023001"])
+    check("推送落库有批次号", bool(push_id), push_id)
+    r = stu3.get("/api/my/unread-count")
+    j = r.get_json() or {}
+    check("插件消息计入未读数", j.get("plugin", 0) >= 1, j)
+    check("未读总数含插件消息", j.get("count", 0) >= 2, j)
+    r = stu3.get("/?tab=messages")
+    html = r.get_data(as_text=True)
+    check("消息中心出现插件推送内容", "插件推送的测试消息" in html, html[:0])
+
+    # 12b.7 标记已读
+    r = stu3.get("/api/my/messages")
+    j = r.get_json() or {}
+    plugin_sec = next((s for s in j["sections"] if s["key"] == "plugin"), None)
+    entries = (plugin_sec or {}).get("entries", [])
+    check("插件消息在中心里有条目", len(entries) >= 1, entries)
+    if entries:
+        mid = entries[0]["id"]
+        r = stu3.post(f"/api/my/messages/{mid}/read",
+                      headers={"X-CSRF-Token": csrf(stu3), "X-Requested-With": "fetch"})
+        check("标记已读 200", r.status_code == 200 and (r.get_json() or {}).get("read") is True,
+              r.get_data(as_text=True)[:200])
+        r = stu3.get("/api/my/unread-count")
+        j = r.get_json() or {}
+        check("已读后插件未读减少", j.get("plugin", 0) < 1, j)
+
+    # 12b.8 一键已读（三类全清）
+    with app.app_context():
+        from app.db import query as _q
+        _fv_before = int(_q("SELECT COUNT(*) AS c FROM file_views WHERE student_id='2023001'")[0]["c"])
+    r = stu3.post("/api/my/messages/read-all",
+                  headers={"X-CSRF-Token": csrf(stu3), "X-Requested-With": "fetch"})
+    check("一键已读 200", r.status_code == 200, r.get_data(as_text=True)[:200])
+    detail = (r.get_json() or {}).get("detail") or {}
+    check("一键已读返回三类分项",
+          {"plugin", "file", "grade", "total"} <= set(detail.keys()), detail)
+    r = stu3.get("/api/my/unread-count")
+    j = r.get_json() or {}
+    check("一键已读后插件未读归零", j.get("plugin", 0) == 0, j)
+    check("一键已读后新文件未读归零", j.get("file", 0) == 0, j)
+    check("一键已读后总未读归零", j.get("count", 0) == 0, j)
+
+    # 12b.8b 一键已读不污染文件打开统计（写 item_reads 而非 file_views）
+    with app.app_context():
+        from app.db import query as _q
+        _fv_after = int(_q("SELECT COUNT(*) AS c FROM file_views WHERE student_id='2023001'")[0]["c"])
+        _ir = int(_q("SELECT COUNT(*) AS c FROM item_reads WHERE student_id='2023001'")[0]["c"])
+    check("一键已读未新增 file_views 打开记录", _fv_after == _fv_before,
+          {"before": _fv_before, "after": _fv_after})
+    check("一键已读写入 item_reads 确认记录", _ir >= 1, _ir)
+
+    # 12b.9 不能标记别人的消息
+    with app.app_context():
+        push_notice(source="plugin", source_id="demo_plugin", source_name="学情速览",
+                    title="只给 2023002 的消息", body="", student_ids=["2023002"])
+    r = stu3.get("/api/my/messages")
+    j = r.get_json() or {}
+    plugin_sec = next((s for s in j["sections"] if s["key"] == "plugin"), None)
+    other = [e for e in (plugin_sec or {}).get("entries", []) if e["title"] == "只给 2023002 的消息"]
+    check("别人的消息不出现", not other, other)
+    if other:
+        r = stu3.post(f"/api/my/messages/{other[0]['id']}/read",
+                      headers={"X-CSRF-Token": csrf(stu3), "X-Requested-With": "fetch"})
+        check("标记他人消息无效", (r.get_json() or {}).get("read") is False,
+              r.get_data(as_text=True)[:200])
+
+    # 12b.10 外链被丢弃（防止开放重定向）
+    from app.messages import normalize_link
+    check("外链被拒绝", normalize_link("https://evil.example.com") == "")
+    check("协议相对地址被拒绝", normalize_link("//evil.example.com") == "")
+    check("站内相对路径放行", normalize_link("/plug/x/y") == "/plug/x/y")
+
     # ---------------- [13] 子路径部署（base_path=/battle） ----------------
     print("\n[13] 子路径部署（base_path=/battle）")
     sub_cfg = os.path.join(tmp, "sub.ini")

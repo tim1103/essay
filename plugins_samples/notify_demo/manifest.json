@@ -1,0 +1,45 @@
+{
+  "id": "notify_demo",
+  "name": "通知推送",
+  "version": "1.0.0",
+  "author": "学情中心",
+  "description": "示例插件③：演示插件给用户推送提示消息。ctx.notify.push() 推的消息会出现在学生端「消息中心」，与新文件、新成绩归在一起计数。",
+  "entry": "plugin:create_app",
+  "permissions": ["students.read", "notify.push", "audit.write"],
+  "apis": [
+    {
+      "name": "push_digest",
+      "desc": "给指定学生（或全班）推送一条学情摘要消息",
+      "params": { "student_id": "string?", "class_name": "string?" }
+    },
+    {
+      "name": "sent_summary",
+      "desc": "查询本插件推送过多少条消息",
+      "params": {}
+    }
+  ],
+  "teacher_views": [
+    { "key": "console", "title": "通知推送台", "path": "/console", "mode": "page", "order": 30 }
+  ],
+  "student_views": [
+    { "key": "inbox", "title": "我的通知", "path": "/inbox", "mode": "inline",
+      "visible_control": "enabled", "order": 30 }
+  ],
+  "controls": [
+    {
+      "key": "enabled",
+      "label": "启用「我的通知」",
+      "desc": "关闭后学生端入口立即消失（改动即时生效，无需重启）",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "default_level",
+      "label": "默认消息级别",
+      "desc": "info 普通 / warn 重要 / urgent 紧急（决定学生端的醒目程度）",
+      "type": "text",
+      "default": "info"
+    }
+  ],
+  "requirements": ["Flask>=3.0"]
+}

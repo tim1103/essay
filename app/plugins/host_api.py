@@ -158,6 +158,93 @@ class _Platform:
         self.settings = _PlatformSettings(ctx)
 
 
+class _Notifications:
+    """向学生端「消息中心」推送提示消息。
+
+    消息本体落在宿主主库（投递记录），插件的业务数据仍然只在插件自己的库里；
+    这样消息中心才能把「插件消息 / 新文件 / 新成绩」聚成一页统一展示与计数。
+    """
+
+    def __init__(self, ctx: "PluginContext"):
+        self._ctx = ctx
+
+    def push(self, title: str, body: str = "", *, students=None, class_name: str | None = None,
+             all_students: bool = False, link: str = "", level: str = "info") -> int:
+        """推送一条消息，返回实际收到的学生数。
+
+        参数：
+        - ``title``：标题（一行，≤200 字）
+        - ``body``：正文（可选，≤2000 字）
+        - ``students``：学号列表（可迭代）
+        - ``class_name``：推给某个班的全体学生
+        - ``all_students``：推给全部在读学生
+        - ``link``：点击消息跳转的**站内**地址（必须以 / 开头），如 ``/plug/<pid>/xxx``
+        - ``level``：``info``（默认）/ ``warn`` / ``urgent``
+        """
+        self._ctx.require("notify.push")
+        from ..messages import push_notice
+
+        if not str(title or "").strip():
+            raise ValueError("推送消息必须有标题")
+
+        targets: list[str] = []
+        if students:
+            targets.extend(str(s).strip() for s in students if str(s).strip())
+        if class_name:
+            targets.extend(s["id"] for s in self._ctx.students.list(class_name=class_name))
+        if all_students:
+            targets.extend(s["id"] for s in self._ctx.students.list())
+        if not targets:
+            raise ValueError("没有指定收件人（students / class_name / all_students 至少给一个）")
+
+        # 收件人必须在册且启用，否则消息发不到人手上
+        known = {s["id"] for s in self._ctx.students.list(active_only=False)}
+        targets = [t for t in dict.fromkeys(targets) if t in known]
+        if not targets:
+            raise ValueError("收件人都不在学生名单里")
+
+        push_id = push_notice(
+            source="plugin",
+            source_id=self._ctx.id,
+            source_name=self._ctx.name,
+            title=title,
+            body=body,
+            link=link,
+            level=level,
+            student_ids=targets,
+            conn=self._ctx.main_conn(),
+        )
+        self._ctx.audit("notify_push", f"推送给 {len(targets)} 名学生：{str(title)[:60]}")
+        self._ctx.log(f"推送消息 {push_id} → {len(targets)} 名学生")
+        return len(targets)
+
+    def unread_count(self, student_id: str) -> int:
+        """某个学生当前未读的插件消息数（只读统计，不推送）。"""
+        self._ctx.require("notify.push")
+        from ..messages import plugin_unread_count
+
+        return plugin_unread_count(student_id, conn=self._ctx.main_conn())
+
+    def list_for(self, student_id: str, limit: int = 20) -> list[dict]:
+        """某个学生收到的本插件消息（插件自己的「已投递」视角）。
+
+        插件**不要**直接查主库：这里走 SDK，主库结构以后变了插件不受影响。
+        """
+        self._ctx.require("notify.push")
+        from ..messages import plugin_messages
+
+        rows = plugin_messages(student_id, limit=limit, conn=self._ctx.main_conn())
+        return [
+            {
+                "id": r["id"], "title": r["title"], "body": r["body"],
+                "link": r["link"], "level": r["level"],
+                "created_at": r["created_at"], "read": bool(r["read_at"]),
+            }
+            for r in rows
+            if r["source_id"] == self._ctx.id
+        ]
+
+
 class PluginContext:
     """注入给插件的宿主上下文（插件侧通过 create_app(ctx) 拿到）。"""
 
@@ -176,6 +263,7 @@ class PluginContext:
         self.students = _Students(self)
         self.settings = _PluginSettings(self)
         self.platform = _Platform(self)
+        self.notify = _Notifications(self)
 
         self._local = threading.local()
         self._logger = _make_logger(self.dir / "logs" / "plugin.log")

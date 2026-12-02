@@ -937,3 +937,144 @@ pre {
   color: var(--muted);
   margin-left: 4px;
 }
+
+/* ---------------- 消息中心 ----------------
+   三类消息（新文件 / 新成绩 / 插件推送）聚成一页：
+   顶部一条汇总，下面按来源分区，未读用红点标记。 */
+.msg-center {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 16px 16px;
+}
+.msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.msg-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.msg-head-icon {
+  flex: 0 0 auto;
+  width: 34px; height: 34px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.msg-head h2 { margin: 0; font-size: 15px; color: var(--text); }
+.msg-head-sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.msg-head-sub strong { color: var(--accent); font-family: var(--mono); font-size: 13px; }
+.msg-readall {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.msg-readall:hover { background: #E9ECF1; }
+.msg-readall:disabled { opacity: .55; cursor: default; }
+
+.msg-sec { margin-bottom: 14px; }
+.msg-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 8px;
+}
+.msg-sec-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .6px;
+  color: var(--text-3);
+}
+.msg-sec-count {
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--mono);
+  text-align: center;
+}
+.msg-list { display: flex; flex-direction: column; gap: 8px; }
+.msg-empty {
+  padding: 14px;
+  background: var(--surface-2);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+.msg-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.msg-item.unread { border-left: 3px solid var(--danger); }
+.msg-item.lvl-warn { border-left-color: #C88A00; }
+.msg-item.lvl-urgent { border-left-color: var(--danger); background: var(--danger-soft); }
+.msg-item-main { flex: 1 1 auto; min-width: 0; }
+.msg-item-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.msg-item-name {
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 600;
+  word-break: break-word;
+}
+.msg-item.unread .msg-item-name { color: var(--text); }
+.msg-item-src {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+.msg-item-body {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.55;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.msg-item-meta { margin-top: 4px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.msg-item-act { flex: 0 0 auto; }
+.msg-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.msg-go:hover { background: #DDEBF0; }
+.msg-go:disabled { opacity: .55; cursor: default; }
+
+/* 侧栏「消息」入口的未读徽标 */
+.s-count.msg-count { background: var(--danger); color: #fff; }

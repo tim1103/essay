@@ -140,6 +140,18 @@ CREATE TABLE IF NOT EXISTS file_views (
 );
 CREATE INDEX IF NOT EXISTS idx_file_views_student ON file_views(student_id, file_id);
 
+-- 消息中心「已确认」记录：学生在消息中心点了「全部标为已读」，
+-- 把这些文件/成绩标记为已读。与 file_views / grade_views（真实打开统计）解耦，
+-- 避免把"已读"混进"打开次数 / 停留时长"等统计口径。
+CREATE TABLE IF NOT EXISTS item_reads (
+  student_id  TEXT NOT NULL,
+  kind        TEXT NOT NULL,      -- file / grade
+  item_id     TEXT NOT NULL,
+  read_at     TEXT NOT NULL,
+  PRIMARY KEY (student_id, kind, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_item_reads_student ON item_reads(student_id, kind);
+
 CREATE TABLE IF NOT EXISTS grade_views (
   grade_id    INTEGER NOT NULL,
   student_id  TEXT NOT NULL,
@@ -218,6 +230,26 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
   created_at  TEXT NOT NULL,
   expires_at  TEXT NOT NULL
 );
+
+-- ============ 消息中心（宿主消息总线；插件通过 ctx.notify.push 投递） ============
+-- 说明：插件的**业务数据**仍只存在插件自己的库里；这里存的是「投递记录」，
+-- 与审计日志同理属于宿主通道 —— 消息中心需要跨插件统一聚合与统计已读。
+CREATE TABLE IF NOT EXISTS messages (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  push_id       TEXT NOT NULL,                  -- 同一次推送的批次号（聚合统计用）
+  student_id    TEXT NOT NULL,                  -- 收件人学号
+  source        TEXT NOT NULL DEFAULT 'plugin',-- plugin / system / teacher
+  source_id     TEXT NOT NULL DEFAULT '',       -- 插件 id（source='plugin' 时）
+  source_name   TEXT NOT NULL DEFAULT '',       -- 来源展示名（插件名）
+  title         TEXT NOT NULL,
+  body          TEXT NOT NULL DEFAULT '',
+  link          TEXT NOT NULL DEFAULT '',       -- 站内跳转地址（相对路径）
+  level         TEXT NOT NULL DEFAULT 'info',   -- info / warn / urgent
+  created_at    TEXT NOT NULL,
+  read_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_student ON messages(student_id, read_at);
+CREATE INDEX IF NOT EXISTS idx_messages_push    ON messages(push_id);
 
 -- ============ 插件注册表（仅元数据；插件业务数据一律放插件自己的库） ============
 CREATE TABLE IF NOT EXISTS plugins (

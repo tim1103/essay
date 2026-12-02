@@ -1352,6 +1352,18 @@ def api_plugin_log(pid: str):
     return jsonify({"lines": [ln.rstrip("\n") for ln in lines]})
 
 
+@bp.get("/plugins/messages")
+@teacher_required
+def api_plugin_messages():
+    """插件推送消息记录（按批次聚合；供教师端核对推送与阅读情况）。"""
+    from ..messages import recent_pushes
+
+    limit = int(request.args.get("limit") or 50)
+    limit = max(1, min(200, limit))
+    rows = recent_pushes(limit=limit)
+    return jsonify({"messages": rows})
+
+
 # ---- 插件管控项（教师端「功能管控」页用） ----
 
 @bp.get("/plugins/controls")

@@ -1,5 +1,5 @@
 {% extends "student/base.html" %}
-{% from "_icons.html" import folder, search, lock, doc, chart, pen, clock %}
+{% from "_icons.html" import folder, search, lock, doc, chart, pen, clock, bell %}
 {% block title %}我的报告{% endblock %}
 {% block body_class %}page-home{% endblock %}
 
@@ -30,9 +30,9 @@
         {% endif %}
         {% if unread_show and total_unread > 0 %}
         <a class="notice-row unread-row"
-           href="{{ url_for('student.home', tab='all', unread=1) }}">
+           href="{{ url_for('student.home', tab='messages') }}">
           <span class="dot-red"></span>
-          <span class="notice-text">有 <strong>{{ total_unread }}</strong> 份新内容未读</span>
+          <span class="notice-text">有 <strong>{{ total_unread }}</strong> 条新消息未读</span>
         </a>
         {% endif %}
       </div>
@@ -47,6 +47,8 @@
             <span>{{ t[1] }}</span>
             {% if t[0] == 'fav' and tab_counts.fav %}
             <span class="s-count">{{ tab_counts.fav }}</span>
+            {% elif t[0] == 'messages' and tab_counts.messages %}
+            <span class="s-count msg-count">{{ tab_counts.messages }}</span>
             {% endif %}
           </a>
           {% endif %}
@@ -85,6 +87,93 @@
     {% else %}
     {{ current_plugin.html|safe }}
     {% endif %}
+  </main>
+  {% elif tab == 'messages' %}
+  {# 消息中心：插件推送消息 + 新文件 + 新成绩，聚成一页 #}
+  <main class="msg-center" id="msg-center">
+    <div class="msg-head">
+      <div class="msg-head-left">
+        <span class="msg-head-icon">{{ bell(22) }}</span>
+        <div>
+          <h2>消息中心</h2>
+          <p class="msg-head-sub">
+            共 <strong>{{ msg_center.counts.total }}</strong> 条未读
+            {% if msg_center.counts.plugin %}· 插件 {{ msg_center.counts.plugin }}{% endif %}
+            {% if msg_center.counts.file %}· 新文件 {{ msg_center.counts.file }}{% endif %}
+            {% if msg_center.counts.grade %}· 新成绩 {{ msg_center.counts.grade }}{% endif %}
+          </p>
+        </div>
+      </div>
+      {% if msg_center.counts.total %}
+      <button class="msg-readall" type="button" id="msg-readall">全部标为已读</button>
+      {% endif %}
+    </div>
+
+    {% for sec in msg_center.sections %}
+    <section class="msg-sec" data-sec="{{ sec.key }}">
+      <div class="msg-sec-head">
+        <span class="msg-sec-label">{{ sec.label }}</span>
+        {% if sec.count %}<span class="msg-sec-count">{{ sec.count }}</span>{% endif %}
+      </div>
+      {% if not sec.entries %}
+      <div class="msg-empty">暂无{{ sec.label }}</div>
+      {% else %}
+      <div class="msg-list">
+        {% for it in sec.entries %}
+          {% if sec.key == 'plugin' %}
+          <div class="msg-item {% if it.unread %}unread{% endif %} lvl-{{ it.level }}"
+               data-msg-id="{{ it.id }}">
+            <div class="msg-item-main">
+              <div class="msg-item-title">
+                {% if it.unread %}<span class="dot-red"></span>{% endif %}
+                <span class="msg-item-name">{{ it.title }}</span>
+                {% if it.source %}<span class="msg-item-src">{{ it.source }}</span>{% endif %}
+              </div>
+              {% if it.body %}<p class="msg-item-body">{{ it.body }}</p>{% endif %}
+              <div class="msg-item-meta">{{ it.time|dt('%Y-%m-%d %H:%M') }}</div>
+            </div>
+            <div class="msg-item-act">
+              {% if it.link %}
+              <a class="msg-go" href="{{ it.link }}" data-msg-link="{{ it.id }}">查看</a>
+              {% else %}
+              <button class="msg-go" type="button" data-msg-read="{{ it.id }}">知道了</button>
+              {% endif %}
+            </div>
+          </div>
+          {% elif sec.key == 'file' %}
+          <div class="msg-item unread">
+            <div class="msg-item-main">
+              <div class="msg-item-title">
+                <span class="dot-red"></span>
+                <span class="msg-item-name">{{ it.title }}</span>
+                <span class="msg-item-src">{{ fmt_label.get(it.fmt_key, '文件') }}</span>
+              </div>
+              <div class="msg-item-meta">{{ it.body }} · {{ it.time|dt('%Y-%m-%d %H:%M') }}</div>
+            </div>
+            <div class="msg-item-act">
+              <a class="msg-go" href="{{ url_for('student.view', file_id=it.id) }}">打开</a>
+            </div>
+          </div>
+          {% else %}
+          <div class="msg-item unread">
+            <div class="msg-item-main">
+              <div class="msg-item-title">
+                <span class="dot-red"></span>
+                <span class="msg-item-name">{{ it.title }}</span>
+                <span class="msg-item-src">成绩</span>
+              </div>
+              <div class="msg-item-meta">{{ it.time|dt('%Y-%m-%d %H:%M') }}</div>
+            </div>
+            <div class="msg-item-act">
+              <a class="msg-go" href="{{ url_for('student.grade_detail', gid=it.id) }}">查看</a>
+            </div>
+          </div>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+    {% endfor %}
   </main>
   {% elif not list_enabled and tab != 'grades' %}
   <main class="placeholder-wrap">
@@ -245,6 +334,7 @@
 </div>
 
 <script type="application/json" id="page-data">
-{"csrf": {{ csrf_token|tojson }}, "unread": {{ total_unread }}, "tab": {{ tab|tojson }}}
+{"csrf": {{ csrf_token|tojson }}, "unread": {{ total_unread }}, "tab": {{ tab|tojson }},
+ "counts": {{ msg_counts|tojson }}}
 </script>
 {% endblock %}

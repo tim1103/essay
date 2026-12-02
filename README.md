@@ -143,6 +143,7 @@ essay_platform/
 # 打包示例插件（仓库自带打包脚本，自动排除 __pycache__）
 python3 scripts/package_plugin.py wrongbook
 python3 scripts/package_plugin.py demo_plugin
+python3 scripts/package_plugin.py notify_demo
 ```
 
 然后教师登录 →「插件」→「上传插件包」。
@@ -150,7 +151,7 @@ python3 scripts/package_plugin.py demo_plugin
 | 能力 | 说明 |
 |---|---|
 | 插件形态 | 一个独立的 Flask 应用（`create_app(ctx) -> Flask`）+ 一个 `manifest.json`，打成 ZIP |
-| 宿主 API | 读取学生名单、读写自己的配置、读平台管控生效值、写审计、调用其它插件 |
+| 宿主 API | 读取学生名单、读写自己的配置、读平台管控生效值、写审计、调用其它插件、**推送消息给用户** |
 | 插件间 API | `ctx.expose_api()` 暴露、`ctx.call_plugin()` 调用（同进程直调，带深度上限） |
 | 插件数据库 | 插件自管：`data/plugins/<id>/data/plugin.db`，**不进主库** |
 | 学生端 | 插件视图以**服务端片段注入**内联到学生端页面（**不使用 iframe**，规避平板浏览器 iframe 阉割带来的兼容问题） |
@@ -161,21 +162,54 @@ python3 scripts/package_plugin.py demo_plugin
 
 开发文档见 **[`docs/插件开发手册.md`](docs/插件开发手册.md)**。
 
-**两个可直接运行的示例插件**：
+**三个可直接运行的示例插件**：
 
 | 示例 | 目录 | 演示什么 |
 |---|---|---|
 | ① 学情速览 | `plugins_samples/demo_plugin/` | 最小骨架：读学生名单、写自己的库、暴露 API、双端视图、开关控显隐 |
 | ② 错题本 | `plugins_samples/wrongbook/` | 完整业务：双向数据流、跨插件调用、bool/int/text 三种管控项、学生端 fetch 交互、平台管控叠加、CSV 导出 |
+| ③ 通知推送 | `plugins_samples/notify_demo/` | **推送消息给用户**：`ctx.notify.push()` 按学生/按班/全体推送，学生端消息中心可见 |
 
-装上两个后，教师端「错题本」面板里能看到 `调用 demo_plugin.summarize() → 成功：12 名学生 / 2 个班级`，
-那是跨插件调用的现场。
+装上后，教师端「错题本」面板里能看到 `调用 demo_plugin.summarize() → 成功：12 名学生 / 2 个班级`，
+那是跨插件调用的现场；「通知推送台」推一条消息后，学生端左侧「消息」入口红点会亮起来。
+
+---
+
+## 3.6 消息中心（v1.6.0+）
+
+学生端侧栏的未读提示从「有 N 份新内容未读」升级为「有 N 条**新消息**未读」，
+点击进入**消息中心**，把三类消息聚成一页：
+
+| 分区 | 来源 | 未读口径 |
+|---|---|---|
+| 插件消息 | 插件调用 `ctx.notify.push()` 推送 | 消息表里未标记已读的 |
+| 新文件 | 平台文件 | 授权 ∧ 可打开 ∧ 从未成功打开 |
+| 新成绩 | 平台成绩 | 在发布范围内 ∧ 从未查看 |
+
+插件推送示例：
+
+```python
+ctx.notify.push(
+    "本周有新的作文批改",
+    "点击查看老师对你的最新批改详情。",
+    class_name="高一(1)班",      # 或 students=[...] / all_students=True
+    link="/plug/my_plugin/inbox", # 站内相对路径，外链会被丢弃
+    level="info",                # info / warn / urgent
+)
+```
+
+需在 manifest 声明 `"notify.push"` 权限。推送记录存在主库的 `messages` 表（平台的投递记录），
+插件自己的业务数据仍然只落在插件的 SQLite。学生端点「查看」自动标记已读，
+消息中心的「全部标为已读」会把**三类消息一起清掉**（插件消息更新已读时间，
+文件与成绩写入确认记录，**不污染**老师的"打开次数 / 停留时长"统计）。
 
 其它辅助脚本：
 
 ```bash
-python3 scripts/plugin_test.py       # 插件系统端到端自检（73 项）
+python3 scripts/plugin_test.py       # 插件系统端到端自检（95 项）
+python3 scripts/smoke_test.py        # 主站端到端自检（167 项）
 python3 scripts/plugin_shots.py      # 插件界面截图
+python3 scripts/message_shots.py     # 消息中心截图（推送台 / 消息中心 / 一键已读）
 python3 scripts/package_plugin.py X  # 打包插件目录为可上传的 ZIP
 ```
 

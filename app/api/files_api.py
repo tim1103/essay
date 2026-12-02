@@ -8,13 +8,14 @@ from urllib.parse import quote
 from flask import Blueprint, Response, abort, jsonify, request, stream_with_context
 
 from ..db import execute, get_db, query, query_one, tx
+from ..messages import (build_message_center, mark_all_read, mark_read, unread_counts)
 from ..previewers import decode_bytes, render_markdown
 from ..security import abort_json, current_student, student_required
 from ..settings_resolver import effective_settings
 from ..stats import beat, open_grade, start_view, stop_view
 from ..utils import mime_of, now_iso
 from ..visibility import (REASON_TEXT, collect_student_grades, collect_student_items,
-                          get_file_for_student, grade_scope_matches, unread_count)
+                          get_file_for_student, grade_scope_matches)
 bp = Blueprint("files_api", __name__, url_prefix="/api")
 
 CHUNK = 256 * 1024
@@ -113,8 +114,50 @@ def my_items():
 def my_unread():
     stu = current_student()
     eff = effective_settings(stu)
-    n = unread_count(stu, eff)
-    return jsonify({"count": n, "show": bool(eff.get("unread_show", True))})
+    counts = unread_counts(stu, eff)
+    return jsonify({
+        "count": counts["total"],
+        "file": counts["file"],
+        "grade": counts["grade"],
+        "plugin": counts["plugin"],
+        "show": bool(eff.get("unread_show", True)),
+    })
+
+
+# ---------------- 消息中心 ----------------
+
+@bp.get("/my/messages")
+@student_required
+def my_messages():
+    """消息中心：插件消息 + 新文件 + 新成绩，聚成一页。"""
+    stu = current_student()
+    eff = effective_settings(stu)
+    center = build_message_center(stu, eff)
+    return jsonify(center)
+
+
+@bp.post("/my/messages/<int:message_id>/read")
+@student_required
+def read_message(message_id: int):
+    """把一条插件消息标记为已读（只能标记自己的）。"""
+    stu = current_student()
+    ok = mark_read(stu["id"], message_id)
+    return jsonify({"ok": True, "read": ok})
+
+
+@bp.post("/my/messages/read-all")
+@student_required
+def read_all_messages():
+    """一键已读：插件消息 + 新文件 + 新成绩，全部标记为已读。
+
+    文件/成绩写 ``item_reads``（确认记录），不影响打开统计。
+    """
+    stu = current_student()
+    eff = effective_settings(stu)
+    items = collect_student_items(stu, eff)
+    grades = collect_student_grades(stu, eff) if eff.get("grades_show", True) else []
+    res = mark_all_read(stu["id"], items=items, grades=grades)
+    return jsonify({"ok": True, "count": res["total"], "detail": res})
 
 
 @bp.get("/favorites")
