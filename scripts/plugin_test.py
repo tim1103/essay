@@ -312,6 +312,111 @@ enabled = 1
     r = teacher.get("/api/plugins")
     check("插件清单已为空", len((r.get_json() or {}).get("plugins", [])) == 0, r.get_data(as_text=True))
 
+    print("\n[15b] 插件推送消息（notify.push）")
+    nd = Path(BASE) / "plugins_samples" / "notify_demo"
+    r = upload(teacher, make_zip(nd, "1.0.0"), "notify_demo.zip")
+    j = r.get_json() or {}
+    check("通知推送插件安装成功",
+          r.status_code == 200 and j.get("manifest", {}).get("id") == "notify_demo", j)
+    check("插件声明了 notify.push 权限",
+          "notify.push" in (j.get("manifest", {}).get("permissions") or []),
+          j.get("manifest", {}).get("permissions"))
+
+    # 教师端推送台可访问
+    r = teacher.get("/plug/notify_demo/console")
+    check("推送台 200", r.status_code == 200, r.status_code)
+    check("推送台含表单", "推送给学生" in r.get_data(as_text=True), r.get_data(as_text=True)[:200])
+
+    # 推送给某个班
+    r = teacher.post("/plug/notify_demo/api/push",
+                     json={"title": "插件推送测试", "body": "这是插件推的消息正文",
+                           "scope": "class", "class_name": "高一(1)班", "level": "warn"},
+                     headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    j = r.get_json() or {}
+    check("插件推送成功", r.status_code == 200 and j.get("ok") is True, r.get_data(as_text=True)[:300])
+    check("推送覆盖全班 2 人", j.get("recipients") == 2, j)
+
+    # 学生端未读计数增加
+    r = student.get("/api/my/unread-count")
+    j = r.get_json() or {}
+    check("插件消息计入未读", j.get("plugin", 0) >= 1, j)
+    check("未读总数含插件消息",
+          j.get("count") == j.get("file", 0) + j.get("grade", 0) + j.get("plugin", 0), j)
+
+    # 学生端消息中心出现该消息
+    r = student.get("/?tab=messages")
+    html = r.get_data(as_text=True)
+    check("消息中心显示插件消息", "插件推送测试" in html, html[:0])
+    check("消息中心含插件消息分区", "插件消息" in html, html[:0])
+
+    # 学生端首页提示行
+    r = student.get("/")
+    html = r.get_data(as_text=True)
+    check("首页提示行改为新消息未读", "条新消息未读" in html, html[:0])
+
+    # 标记已读
+    r = student.get("/api/my/messages")
+    j = r.get_json() or {}
+    plugin_sec = next((s for s in j["sections"] if s["key"] == "plugin"), None)
+    entries = (plugin_sec or {}).get("entries", [])
+    check("消息中心有插件条目", len(entries) >= 1, entries)
+    if entries:
+        mid = entries[0]["id"]
+        r = student.post(f"/api/my/messages/{mid}/read",
+                         headers={"X-CSRF-Token": csrf(student), "X-Requested-With": "fetch"})
+        check("学生可标记已读", r.status_code == 200 and (r.get_json() or {}).get("read") is True,
+              r.get_data(as_text=True)[:200])
+
+    # 教师端能看到推送记录
+    r = teacher.get("/api/plugins/messages")
+    rows = (r.get_json() or {}).get("messages", [])
+    check("教师端有推送记录", any(m["title"] == "插件推送测试" for m in rows), rows)
+    if rows:
+        rec = next(m for m in rows if m["title"] == "插件推送测试")
+        check("推送记录含收件人数", rec.get("recipients") == 2, rec)
+        check("推送记录含未读数", rec.get("unread") is not None, rec)
+
+    # 跨插件调用推送 API
+    summary = registry.call("notify_demo", "sent_summary")
+    check("插件暴露的推送统计 API 可调用", summary.get("batches", 0) >= 1, summary)
+    digest = registry.call("notify_demo", "push_digest", student_id="2023001")
+    check("插件 API 能推送给单个学生",
+          digest.get("ok") is True and digest.get("recipients") == 1, digest)
+
+    # 权限门：未声明 notify.push 的插件不能推消息
+    handle = registry.get("notify_demo")
+    check("通知推送插件已启用", handle is not None)
+
+    # 角色隔离：学生不能访问教师推送台
+    r = student.get("/plug/notify_demo/console")
+    check("学生访问推送台被拒 403", r.status_code == 403, r.status_code)
+
+    # 越权推送（插件没声明权限时被拒）
+    bad_push = io.BytesIO()
+    with zipfile.ZipFile(bad_push, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "id": "nopush_plugin", "name": "无推送权限", "version": "1.0.0",
+            "entry": "plugin:create_app", "permissions": ["students.read"]}))
+        zf.writestr("plugin.py", (
+            "from flask import Flask\n"
+            "def create_app(ctx):\n"
+            "    app = Flask(__name__)\n"
+            "    @app.get('/go')\n"
+            "    def go():\n"
+            "        try:\n"
+            "            ctx.notify.push('x', students=['2023001'])\n"
+            "            return 'ok'\n"
+            "        except Exception as exc:\n"
+            "            return 'ERR:%s' % exc\n"
+            "    return app\n"))
+    r = upload(teacher, bad_push.getvalue(), "nopush.zip")
+    check("无推送权限的插件可安装", r.status_code == 200, r.get_data(as_text=True)[:200])
+    r = teacher.get("/plug/nopush_plugin/go")
+    body = r.get_data(as_text=True)
+    check("未声明 notify.push 时推送被拒", "ERR:" in body and "notify.push" in body, body[:300])
+    teacher.post("/api/plugins/nopush_plugin/uninstall", json={"purge_data": False},
+                 headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+
     print("\n[16] 异常插件不影响主站")
     bad = io.BytesIO()
     with zipfile.ZipFile(bad, "w") as zf:
