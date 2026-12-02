@@ -1,0 +1,45 @@
+<div class="plug-card">
+  <h3>我的通知</h3>
+  {% if not items %}
+  <p class="muted" style="margin:0;font-size:13px">
+    还没有收到通知。老师推送的消息会出现在这里，也会汇总到左侧的「消息」入口里。
+  </p>
+  {% else %}
+  <div class="notify-list">
+    {% for it in items %}
+    <div class="notify-item {% if not it.read %}unread{% endif %}">
+      <div class="notify-main">
+        <div class="notify-title">
+          {% if not it.read %}<span class="dot-red" style="width:7px;height:7px;border-radius:50%;background:var(--danger);display:inline-block"></span>{% endif %}
+          <span>{{ it.title }}</span>
+        </div>
+        {% if it.body %}<p class="notify-body">{{ it.body }}</p>{% endif %}
+        <div class="notify-meta">{{ it.created_at }}{% if it.read %} · 已读{% else %} · 未读{% endif %}</div>
+      </div>
+      {% if it.link %}
+      <a class="notify-go" href="{{ it.link }}">查看</a>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+<style>
+  .notify-list { display: flex; flex-direction: column; gap: 8px; }
+  .notify-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 11px; border: 1px solid var(--line);
+    border-radius: var(--radius-sm); background: var(--surface-2);
+  }
+  .notify-item.unread { border-left: 3px solid var(--danger); background: var(--surface); }
+  .notify-main { flex: 1 1 auto; min-width: 0; }
+  .notify-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: var(--text); }
+  .notify-body { margin: 3px 0 0; font-size: 13px; color: var(--text-2); line-height: 1.55; white-space: pre-wrap; }
+  .notify-meta { margin-top: 4px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+  .notify-go {
+    flex: 0 0 auto; padding: 5px 12px; border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-line); background: var(--accent-soft);
+    color: var(--accent); font-size: 13px; font-weight: 600; text-decoration: none;
+  }
+</style>
