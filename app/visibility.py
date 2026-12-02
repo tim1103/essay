@@ -81,6 +81,12 @@ def opened_file_ids(student_id: str) -> set[str]:
     return {r["file_id"] for r in query("SELECT file_id FROM file_views WHERE student_id=?", (student_id,))}
 
 
+def confirmed_item_ids(student_id: str, kind: str) -> set[str]:
+    """消息中心里已确认已读的文件 / 成绩 id（不含真实打开记录）。"""
+    return {r["item_id"] for r in query(
+        "SELECT item_id FROM item_reads WHERE student_id=? AND kind=?", (student_id, kind))}
+
+
 def collect_student_items(student, eff: dict | None = None) -> list[dict]:
     """该生授权可见的全部文件 + 纯文本（已含置灰标记）。"""
     eff = eff or effective_settings(student)
@@ -89,6 +95,7 @@ def collect_student_items(student, eff: dict | None = None) -> list[dict]:
     )
     target_cache: dict[str, list] = {}
     viewed = opened_file_ids(student["id"])
+    confirmed = confirmed_item_ids(student["id"], "file")
     favorites = {r["file_id"] for r in query("SELECT file_id FROM favorites WHERE student_id=?", (student["id"],))}
 
     items = []
@@ -116,7 +123,7 @@ def collect_student_items(student, eff: dict | None = None) -> list[dict]:
             "openable": can_open,
             "reason": reason,
             "reason_text": REASON_TEXT.get(reason or "", ""),
-            "unread": can_open and row["id"] not in viewed,
+            "unread": can_open and row["id"] not in viewed and row["id"] not in confirmed,
             "favorited": row["id"] in favorites,
             "preview_status": row["preview_status"],
         })
@@ -131,6 +138,7 @@ def grade_scope_matches(student, grade) -> bool:
 def collect_student_grades(student, eff: dict | None = None) -> list[dict]:
     eff = eff or effective_settings(student)
     opened = {r["grade_id"] for r in query("SELECT grade_id, student_id FROM grade_views WHERE student_id=?", (student["id"],))}
+    confirmed = confirmed_item_ids(student["id"], "grade")
     items = []
     for g in query("SELECT * FROM grades WHERE status='published' ORDER BY sent_at DESC, id DESC"):
         if not grade_scope_matches(student, g):
@@ -146,7 +154,7 @@ def collect_student_grades(student, eff: dict | None = None) -> list[dict]:
             "id": g["id"],
             "title": g["title"],
             "sent_at": g["sent_at"],
-            "unread": bool(eff.get("grades_show", True)) and g["id"] not in opened,
+            "unread": bool(eff.get("grades_show", True)) and g["id"] not in opened and g["id"] not in confirmed,
             "openable": bool(eff.get("grades_show", True)),
         })
     return items
