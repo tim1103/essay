@@ -1,14 +1,14 @@
-"""学生端页面：首页（我的报告/班级资料/收藏/成绩）、预览页、成绩详情。"""
+"""学生端页面：首页（我的报告/班级资料/收藏/成绩/消息）、预览页、成绩详情。"""
 from __future__ import annotations
 
 from flask import Blueprint, redirect, render_template, request, url_for
 
 from ..db import query, query_one
 from ..folders import build_tree, path_of
+from ..messages import build_message_center, unread_counts
 from ..security import current_student, student_required
 from ..settings_resolver import effective_settings
-from ..visibility import (collect_student_grades, collect_student_items, grade_scope_matches,
-                          unread_count)
+from ..visibility import (collect_student_grades, collect_student_items, grade_scope_matches)
 from ..utils import now_iso
 
 bp = Blueprint("student", __name__)
@@ -19,6 +19,7 @@ TABS = [
     ("class", "班级资料"),
     ("grades", "成绩"),
     ("fav", "收藏"),
+    ("messages", "消息"),
 ]
 
 
@@ -78,13 +79,19 @@ def home():
     if not eff.get("folders_show", True):
         folder_id = None
 
+    # 一次性取全量条目（未读计数与列表共用，避免重复查询）
+    all_items = collect_student_items(stu, eff)
     list_enabled = bool(eff.get("file_list_show", True))
-    items = collect_student_items(stu, eff) if list_enabled else []
-    total_unread = unread_count(stu, eff)
+    items = all_items if list_enabled else []
 
     grades = []
     if eff.get("grades_show", True):
         grades = collect_student_grades(stu, eff)
+
+    # 未读消息总数 = 新文件 + 新成绩 + 插件推送（消息中心的三类来源）
+    # 注意：文件未读即使列表关闭也照算，与原 unread_count 口径一致
+    msg_counts = unread_counts(stu, eff, items=all_items, grades=grades)
+    total_unread = msg_counts["total"]
 
     # 分类
     if tab == "mine":
@@ -167,11 +174,17 @@ def home():
             announcement = row["content"].strip()
 
     # 顶部 tab 徽标：我的报告数量、收藏数量
-    all_items = collect_student_items(stu, eff) if list_enabled else []
     tab_counts = {
         "mine": sum(1 for it in all_items if it["is_my_report"]),
         "fav": sum(1 for it in all_items if it["favorited"]),
+        "messages": msg_counts["total"],
     }
+
+    # 消息中心：三类消息（新文件 / 新成绩 / 插件推送）聚成一页
+    msg_center = None
+    if tab == "messages":
+        msg_center = build_message_center(stu, eff, items=all_items, grades=grades)
+        items, grades = [], []
 
     # 插件视图：服务端取回 HTML 片段后内联到主页面（不使用 iframe）
     current_plugin = None
@@ -189,6 +202,7 @@ def home():
     return render_template(
         "student/home.html",
         tab=tab, tabs=TABS, items=items, grades=grades, total_unread=total_unread,
+        msg_counts=msg_counts, msg_center=msg_center,
         ann=announcement, eff=eff, tree=tree, crumbs=crumbs, subfolders=subfolders,
         folder_id=folder_id, q=q, sort=sort, unread_only=unread_only,
         list_enabled=list_enabled, items_total=items_total, tab_counts=tab_counts,
