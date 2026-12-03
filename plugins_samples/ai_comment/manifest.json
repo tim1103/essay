@@ -1,0 +1,52 @@
+{
+  "id": "ai_comment",
+  "name": "AI 学情点评",
+  "version": "1.0.0",
+  "author": "学情中心",
+  "description": "示例插件④：演示插件如何取用平台 AI 凭据（API 地址 + KEY），自行与 AI 服务商交互，为学生生成学情点评。宿主只保管与授权，不代转请求。",
+  "entry": "plugin:create_app",
+  "permissions": ["students.read", "notify.push", "ai.use", "audit.write"],
+  "apis": [
+    {
+      "name": "list_comments",
+      "desc": "按学号查询该生收到的 AI 点评（其它插件可调用）",
+      "params": { "student_id": "string", "limit": "int?" }
+    },
+    {
+      "name": "ai_status",
+      "desc": "查询平台 AI 凭据是否就绪（不返回 KEY 明文）",
+      "params": {}
+    }
+  ],
+  "teacher_views": [
+    { "key": "console", "title": "AI 点评台", "path": "/console", "mode": "page", "order": 40 }
+  ],
+  "student_views": [
+    { "key": "inbox", "title": "我的点评", "path": "/inbox", "mode": "inline",
+      "visible_control": "enabled", "order": 40 }
+  ],
+  "controls": [
+    {
+      "key": "enabled",
+      "label": "启用「我的点评」",
+      "desc": "关闭后学生端入口立即消失（改动即时生效，无需重启）",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "auto_push",
+      "label": "生成后自动推送到学生",
+      "desc": "开启后每次生成点评都会通过平台消息中心推送给对应学生",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "style",
+      "label": "点评口吻",
+      "desc": "写进给 AI 的提示词，决定点评的语气",
+      "type": "text",
+      "default": "鼓励为主，具体指出下一步该做什么，不超过 120 字。"
+    }
+  ],
+  "requirements": ["Flask>=3.0"]
+}
