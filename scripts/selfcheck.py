@@ -121,6 +121,23 @@ def main():
         say(OK if size > 100_000 else BAD,
             f"{name} {'存在' if size else '缺失'}（{size // 1024} KB）")
 
+    print("\n[AI 服务]")
+    try:
+        import cryptography  # noqa: F401
+        say(OK, "cryptography 可用（AI 服务的 KEY 可加密存放）")
+    except ImportError:
+        say(WARN, "缺少 cryptography：AI 服务不可用（保存 KEY 会报错），主站其余功能不受影响")
+    keyring = os.path.join(cfg["DATA_DIR"], "db", "ai_keyring.key")
+    if os.path.exists(keyring):
+        try:
+            mode = os.stat(keyring).st_mode & 0o777
+            say(OK if mode == 0o600 else WARN,
+                f"AI 主密钥文件权限 {oct(mode)[2:]}（建议 600）：{keyring}")
+        except OSError:
+            say(WARN, f"AI 主密钥文件不可读：{keyring}")
+    else:
+        say(OK, "AI 主密钥尚未生成（首次保存 AI 配置时自动创建）")
+
     print("\n" + "=" * 62)
     if issues:
         print(f"自检完成：{issues} 项错误，{warnings} 项警告，请处理后启动。")
