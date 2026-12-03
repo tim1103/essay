@@ -154,6 +154,10 @@ ACTION_LABEL = {
     "plugin_disable": "停用插件",
     "plugin_uninstall": "卸载插件",
     "plugin_rollback": "回滚插件",
+    "ai_config_update": "修改 AI 配置",
+    "ai_config_clear": "清空 AI 配置",
+    "ai_config_read": "取用 AI 凭据",
+    "ai_test": "测试 AI 连接",
 }
 
 

@@ -1,0 +1,118 @@
+{% extends "teacher/base.html" %}
+{% block title %}AI 服务{% endblock %}
+{% block page_title %}AI 服务{% endblock %}
+{% block crumb %}填写 AI 服务商的 API 地址与 KEY，平台功能与插件共用这一份凭据{% endblock %}
+
+{% block content %}
+<div class="grid cols-2">
+  <div class="card">
+    <div class="card-title"><h2>服务接入</h2><span class="hint">全局一份，所有功能与插件共用</span></div>
+
+    <form id="ai-form">
+      <label class="field">
+        <span>API 地址（服务商提供的接口根地址）</span>
+        <input class="input" type="text" name="api_base" autocomplete="off"
+               placeholder="https://api.openai.com/v1" value="{{ ai.api_base }}">
+        <small class="hint-text">
+          需以 http:// 或 https:// 开头；插件会用这个地址自己发请求。
+        </small>
+      </label>
+
+      <label class="field">
+        <span>API KEY</span>
+        <input class="input" type="password" name="api_key" autocomplete="new-password"
+               placeholder="{{ '已配置（留空表示不修改）' if ai.has_key else '请输入 API KEY' }}">
+        <small class="hint-text">
+          {% if ai.has_key %}
+            当前已配置：<span class="mono">{{ ai.key_masked }}</span>
+            （出于安全考虑不回显明文；留空即保持原值，填写则覆盖）
+          {% else %}
+            尚未配置。KEY 以加密形式存放，不落明文。
+          {% endif %}
+        </small>
+      </label>
+
+      <label class="field">
+        <span>模型名（可留空，用服务商默认模型）</span>
+        <input class="input" type="text" name="model" autocomplete="off"
+               placeholder="例如 gpt-4o-mini" value="{{ ai.model }}">
+      </label>
+
+      <label class="field">
+        <span>单次请求超时（秒）</span>
+        <input class="input" type="number" name="timeout" min="5" max="300"
+               value="{{ ai.timeout }}">
+      </label>
+
+      <label class="switch" style="display:inline-flex;margin-bottom:12px">
+        <input type="checkbox" name="enabled" {% if ai.enabled %}checked{% endif %}>
+        启用 AI 服务（关闭后平台功能与插件都取不到凭据）
+      </label>
+
+      <div class="toolbar" style="margin:0">
+        <button class="btn primary" type="submit">保存配置</button>
+        <button class="btn" type="button" id="ai-test">测试连接</button>
+        <span class="hint-text" id="ai-state">
+          {% if ai.enabled and ai.has_key %}
+            状态：<span class="badge green">已启用</span>
+          {% elif ai.has_key %}
+            状态：<span class="badge amber">已配置未启用</span>
+          {% else %}
+            状态：<span class="badge gray">未配置</span>
+          {% endif %}
+        </span>
+      </div>
+    </form>
+
+    <div class="toolbar" style="margin-top:14px">
+      <button class="btn" type="button" id="ai-clear">清空配置</button>
+      <span class="hint-text">清空会抹掉已保存的 KEY 并关闭总开关。</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><h2>怎么用这份凭据</h2><span class="hint">平台功能与插件两条路</span></div>
+
+    <p class="hint-text" style="margin-top:0">
+      <strong>平台侧功能</strong>：直接调用 <span class="mono">app.ai.chat(prompt, ...)</span>，
+      内部已带上地址、KEY 与超时，OpenAI 兼容协议（<span class="mono">/chat/completions</span>）。
+    </p>
+    <p class="hint-text">
+      <strong>插件侧</strong>：在 manifest 里声明 <span class="mono">ai.use</span> 权限后，
+      用 <span class="mono">ctx.ai.config()</span> 取到
+      <span class="mono">api_base</span> / <span class="mono">api_key</span> /
+      <span class="mono">model</span> / <span class="mono">timeout</span>，
+      <strong>由插件自己与服务商交互</strong>（宿主不代转请求、不代管各家协议）。
+    </p>
+
+    <table class="data kv-table" style="margin-top:12px">
+      <tbody>
+        <tr><th style="width:150px">凭据保管</th><td>主库加密存放，主密钥独立文件（0600）</td></tr>
+        <tr><th>权限门</th><td>未声明 <span class="mono">ai.use</span> 的插件取不到 KEY</td></tr>
+        <tr><th>取用审计</th><td>每次取用写审计（谁、何时、取的是哪个地址）</td></tr>
+        <tr><th>总开关</th><td>关闭后功能与插件一律取不到凭据</td></tr>
+        <tr><th>上次更新</th><td class="mono">{{ ai.updated_at or '尚未配置' }}{% if ai.updated_by %}（{{ ai.updated_by }}）{% endif %}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-title"><h2>接入说明</h2><span class="hint">给插件作者与运维看的</span></div>
+  <ol class="hint-text" style="margin:0;padding-left:20px;line-height:2">
+    <li>地址只允许 <span class="mono">http://</span> / <span class="mono">https://</span>；插件拿着它自己发请求，
+        其它协议（如 <span class="mono">file://</span>）一律拒绝。</li>
+    <li>KEY 不落明文：主库存的是密文，解密密钥单独放在
+        <span class="mono">data/db/ai_keyring.key</span>（权限 0600），与 <span class="mono">config.ini</span> 的
+        <span class="mono">secret_key</span> 解耦 —— 改 secret_key 不会让已配置的 KEY 解不开。</li>
+    <li>这是<b>内网单机部署</b>下的 at-rest 保护：防的是「只拷走数据库文件」「明文 KEY 进了日志或截图」，
+        防不了拿到整台机器 root 的人。它不是硬件密钥箱。</li>
+    <li>插件取用 KEY 会在审计里留痕（动作码 <span class="mono">plugin:&lt;插件id&gt;:ai_config_read</span>），
+        装了哪些插件、谁取过凭据，一目了然。</li>
+  </ol>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/ai-config.js') }}?v={{ app_version }}"></script>
+{% endblock %}
