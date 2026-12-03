@@ -1,0 +1,141 @@
+{# 教师端视图：独立整页。兼容性红线：不写 inline <script>、不写 on* 事件属性、
+   不用外部资源；交互全在 static/ai_comment.js 里。 #}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 点评台 · AI 学情点评插件</title>
+<style>
+  :root {
+    --bg: #F1F3F7; --surface: #FFFFFF; --line: #E2E6E6;
+    --text: #14171C; --muted: #6F7783; --accent: #6741D9;
+    --danger: #C92A21; --success: #1B7F45; --warn: #B7791F;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC",
+                 "Microsoft YaHei", sans-serif; font-size: 14px;
+  }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .back {
+    color: var(--accent); text-decoration: none; font-size: 13px;
+    border: 1px solid var(--line); background: var(--surface);
+    padding: 6px 12px; border-radius: 8px;
+  }
+  .btn {
+    display: inline-block; color: var(--surface); background: var(--accent);
+    text-decoration: none; font-size: 13px; padding: 6px 14px; border-radius: 8px;
+    border: 1px solid transparent; cursor: pointer;
+  }
+  .btn.ghost { background: var(--surface); color: var(--text); border-color: var(--line); }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;
+  }
+  .card h2 { margin: 0 0 10px; font-size: 15px; }
+  .field { display: block; margin-bottom: 12px; }
+  .field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input, .field select, .field textarea {
+    width: 100%; padding: 8px 10px; font-size: 14px; font-family: inherit;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+    color: var(--text);
+  }
+  .field textarea { min-height: 76px; resize: vertical; line-height: 1.7; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .badge {
+    display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--line); background: #F4F6F9; color: var(--muted);
+  }
+  .badge.ok { color: var(--success); border-color: rgba(27,127,69,.3); background: #EDF8F1; }
+  .badge.bad { color: var(--danger); border-color: rgba(201,42,33,.3); background: #FDEEEE; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .result {
+    background: #F7F5FF; border: 1px solid rgba(103,65,217,.25);
+    border-radius: 8px; padding: 11px 13px; margin-top: 10px;
+    white-space: pre-wrap; line-height: 1.8;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(20px);
+    background: var(--text); color: #fff; padding: 9px 16px; border-radius: 8px;
+    font-size: 13px; opacity: 0; transition: .25s; pointer-events: none; z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.err { background: var(--danger); }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1 style="margin:0;font-size:17px">AI 点评台</h1>
+  <a class="back" href="/teacher/plugins">← 返回插件管理</a>
+</div>
+
+<div class="card">
+  <h2>平台 AI 凭据</h2>
+  <p class="hint">
+    本插件通过 <code>ctx.ai.config()</code> 向宿主要凭据，
+    <strong>请求由插件自己发出</strong>（宿主不代转）。
+    状态：
+    {% if status.ready %}
+      <span class="badge ok">就绪</span> 地址 <code>{{ status.api_base }}</code>
+      {% if status.model %} · 模型 {{ status.model }}{% endif %}
+    {% else %}
+      <span class="badge bad">未就绪</span> 请教师到平台的「AI 服务」页填写 API 地址与 KEY 并启用。
+    {% endif %}
+  </p>
+</div>
+
+<div class="card">
+  <h2>生成学情点评</h2>
+  <label class="field">
+    <span>学生</span>
+    <select id="student">
+      {% for s in students %}
+      <option value="{{ s.id }}">{{ s.id }} {{ s.name }}{% if s.class_name %}（{{ s.class_name }}）{% endif %}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field">
+    <span>补充说明（可选，会写进给 AI 的提示词）</span>
+    <textarea id="extra" maxlength="300" placeholder="例如：这次数学成绩下滑明显，重点盯函数部分。"></textarea>
+  </label>
+  <div class="row">
+    <button class="btn" id="go">生成点评</button>
+    <span class="hint">
+      {% if auto_push %}生成后会通过平台消息中心推送给该生{% else %}当前未开启自动推送{% endif %}
+    </span>
+  </div>
+  <div class="result" id="result" hidden></div>
+</div>
+
+<div class="card">
+  <h2>最近生成</h2>
+  <table>
+    <thead><tr><th>时间</th><th>学生</th><th>点评</th><th>推送</th></tr></thead>
+    <tbody id="rows">
+      {% for c in recent %}
+      <tr>
+        <td class="mono">{{ c.created_at }}</td>
+        <td>{{ c.sname or c.sid }}</td>
+        <td>{{ c.content }}</td>
+        <td>{{ '已推送' if c.pushed else '—' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="hint">还没有生成过点评</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="{{ script_url }}" defer></script>
+</body>
+</html>

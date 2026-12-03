@@ -245,6 +245,49 @@ class _Notifications:
         ]
 
 
+class _AI:
+    """平台 AI 服务凭据（API 地址 + KEY）。
+
+    插件拿到的是**原始凭据**，由插件自己与 AI 服务商交互 —— 宿主不代转请求、
+    不代管各家协议。宿主只负责保管与授权：
+
+    - 必须在 manifest 声明 ``ai.use`` 权限，否则调用直接被权限门拦下；
+    - 每次取用写审计（谁、什么时候取走了 KEY）；
+    - 教师端关掉 AI 总开关后，这里一律取不到凭据。
+    """
+
+    def __init__(self, ctx: "PluginContext"):
+        self._ctx = ctx
+
+    def config(self) -> dict:
+        """取回 AI 凭据。
+
+        返回 ``{"api_base", "api_key", "model", "timeout", "enabled"}``；
+        未开启或未配置时 ``enabled`` 为 False 且 ``api_key`` 为空串。
+        """
+        self._ctx.require("ai.use")
+        from .. import ai as ai_mod
+
+        data_dir = self._ctx.app.config.get("DATA_DIR", "")
+        cfg = ai_mod.get_config(data_dir, conn=self._ctx.main_conn())
+        self._ctx.audit("ai_config_read", f"取用 AI 凭据：{cfg.get('api_base', '')}")
+        return {
+            "api_base": cfg["api_base"],
+            "api_key": cfg["api_key"],
+            "model": cfg["model"],
+            "timeout": cfg["timeout"],
+            "enabled": bool(cfg["enabled"] and cfg["api_base"] and cfg["api_key"]),
+        }
+
+    def ready(self) -> bool:
+        """凭据是否可用（无需取 KEY，只查开关状态）。"""
+        self._ctx.require("ai.use")
+        from .. import ai as ai_mod
+
+        data_dir = self._ctx.app.config.get("DATA_DIR", "")
+        return ai_mod.is_ready(data_dir, conn=self._ctx.main_conn())
+
+
 class PluginContext:
     """注入给插件的宿主上下文（插件侧通过 create_app(ctx) 拿到）。"""
 
@@ -264,6 +307,7 @@ class PluginContext:
         self.settings = _PluginSettings(self)
         self.platform = _Platform(self)
         self.notify = _Notifications(self)
+        self.ai = _AI(self)
 
         self._local = threading.local()
         self._logger = _make_logger(self.dir / "logs" / "plugin.log")

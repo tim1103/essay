@@ -24,6 +24,25 @@
 </div>
 
 <div class="card">
+  <div class="card-title"><h2>AI 拟稿</h2><span class="hint">用已配置的 AI 服务写公告初稿，再手工修改</span></div>
+  {% if ai_ready %}
+  <label class="field">
+    <span>想通知什么？（一句话即可）</span>
+    <input class="input" type="text" id="ai-draft-prompt"
+           placeholder="例如：本周五下午统一交作文本，800 字以上，书写要规范">
+  </label>
+  <div class="toolbar" style="margin:0">
+    <button class="btn" type="button" id="ai-draft">生成初稿</button>
+    <span class="hint-text" id="ai-draft-status">生成的内容会填入上方公告框，教师可自由修改后再发布。</span>
+  </div>
+  {% else %}
+  <p class="hint-text">
+    尚未配置 AI 服务。请先到 <a href="{{ url_for('teacher.ai_config') }}">AI 服务</a> 页填写 API 地址与 KEY 并启用。
+  </p>
+  {% endif %}
+</div>
+
+<div class="card">
   <div class="card-title"><h2>预览效果</h2><span class="hint">960×543 平板上的第一行提示条</span></div>
   {% set ann_text = (ann.content if ann else '') or '' %}
   {% if ann_text and (not ann or ann.enabled) %}
@@ -36,4 +55,8 @@
   <p class="hint-text">{% if ann_text %}公告行已停用，{% endif %}学生端不显示公告行（不占用顶部空间）。</p>
   {% endif %}
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/ai-draft.js') }}?v={{ app_version }}"></script>
 {% endblock %}

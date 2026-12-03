@@ -251,6 +251,21 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_student ON messages(student_id, read_at);
 CREATE INDEX IF NOT EXISTS idx_messages_push    ON messages(push_id);
 
+-- ============ AI 服务配置（教师端填写，全局一份，所有功能与插件共用） ============
+-- 说明：api_key 用 Fernet 加密后落库，主密钥单独放 data/db/ai_keyring.key（0600），
+-- 与 config.ini 的 secret_key 解耦，避免改 secret_key 导致已配置的 KEY 解不开。
+-- 取用凭据需声明插件权限 ai.use；平台侧功能经 app/ai.py 直接调用。
+CREATE TABLE IF NOT EXISTS ai_settings (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  api_base    TEXT NOT NULL DEFAULT '',     -- API 地址，如 https://api.openai.com/v1
+  api_key_enc TEXT NOT NULL DEFAULT '',     -- Fernet 加密后的 KEY
+  model       TEXT NOT NULL DEFAULT '',     -- 模型名（留空 = 服务商默认）
+  timeout     INTEGER NOT NULL DEFAULT 60,  -- 单次请求超时（秒）
+  enabled     INTEGER NOT NULL DEFAULT 0,   -- 总开关：关闭后功能与插件都取不到凭据
+  updated_at  TEXT,
+  updated_by  TEXT
+);
+
 -- ============ 插件注册表（仅元数据；插件业务数据一律放插件自己的库） ============
 CREATE TABLE IF NOT EXISTS plugins (
   id              TEXT PRIMARY KEY,              -- 与 manifest.id 一致

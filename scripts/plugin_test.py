@@ -417,6 +417,137 @@ enabled = 1
     teacher.post("/api/plugins/nopush_plugin/uninstall", json={"purge_data": False},
                  headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
 
+    print("\n[15c] 插件取用 AI 凭据并自行与服务商交互（ai.use）")
+    # 起一个假 AI 服务端，模拟 OpenAI 兼容的 /chat/completions
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    seen = {"auth": "", "body": None, "hits": 0}
+
+    class FakeAI(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length).decode("utf-8", "replace")
+            seen["auth"] = self.headers.get("Authorization") or ""
+            seen["body"] = raw
+            seen["hits"] += 1
+            payload = {"model": "fake", "choices": [
+                {"message": {"role": "assistant",
+                             "content": "[假 AI] 这是自动生成的学情点评。"}}]}
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), FakeAI)
+    ai_port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    # 教师端配置 AI（指向假服务）
+    r = teacher.put("/api/ai/config",
+                    json={"api_base": f"http://127.0.0.1:{ai_port}/v1",
+                          "api_key": "sk-plugin-test-key", "model": "fake-model",
+                          "timeout": 20, "enabled": True},
+                    headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    check("AI 配置保存成功", r.status_code == 200, r.get_data(as_text=True)[:200])
+    check("配置 API 不回显明文 KEY",
+          "sk-plugin-test-key" not in r.get_data(as_text=True), r.get_data(as_text=True)[:200])
+
+    # 安装示例插件④
+    ac = Path(BASE) / "plugins_samples" / "ai_comment"
+    r = upload(teacher, make_zip(ac, "1.0.0"), "ai_comment.zip")
+    j = r.get_json() or {}
+    check("AI 学情点评插件安装成功",
+          r.status_code == 200 and j.get("manifest", {}).get("id") == "ai_comment", j)
+    check("插件声明了 ai.use 权限",
+          "ai.use" in (j.get("manifest", {}).get("permissions") or []),
+          j.get("manifest", {}).get("permissions"))
+
+    # 插件拿到地址与 KEY，自己发请求
+    r = teacher.post("/plug/ai_comment/api/generate",
+                     json={"student_id": "2023001", "extra": "数学需加强"},
+                     headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    j = r.get_json() or {}
+    check("插件生成点评成功", r.status_code == 200 and j.get("ok") is True,
+          r.get_data(as_text=True)[:300])
+    check("插件拿到了 AI 返回的文本", "假 AI" in str(j.get("text", "")), j)
+    check("插件自己发出了请求", seen["hits"] >= 1, seen)
+    check("插件用平台 KEY 鉴权", seen["auth"] == "Bearer sk-plugin-test-key", seen["auth"])
+    check("插件发出的请求带上了学情素材",
+          "2023001" in (seen["body"] or ""), (seen["body"] or "")[:200])
+
+    # 点评推送到学生（走平台消息中心）
+    r = student.get("/api/my/unread-count")
+    j = r.get_json() or {}
+    check("AI 点评计入学生未读", j.get("plugin", 0) >= 1, j)
+
+    # 插件自己的库里才有业务数据
+    pdb = Path(tmp) / "data" / "plugins" / "ai_comment" / "data" / "plugin.db"
+    check("插件业务库已建立", pdb.exists(), str(pdb))
+    if pdb.exists():
+        import sqlite3
+        conn = sqlite3.connect(str(pdb))
+        rows = conn.execute("SELECT COUNT(*) FROM comment").fetchone()[0]
+        conn.close()
+        check("点评存在插件自己的库里", rows >= 1, rows)
+
+    # 插件对外 API
+    st = registry.call("ai_comment", "ai_status")
+    check("插件 API 返回 AI 就绪状态",
+          st.get("ready") is True and "api_key" not in st, st)
+    lst = registry.call("ai_comment", "list_comments", student_id="2023001")
+    check("插件 API 可查点评", len(lst) >= 1, lst)
+
+    # 取用凭据写审计
+    r = teacher.get("/api/audit-logs")
+    rows = (r.get_json() or {}).get("items", [])
+    check("取用 AI 凭据写审计",
+          any("ai_config_read" in str(x.get("action", "")) for x in rows),
+          [x.get("action") for x in rows[-6:]] if rows else r.get_data(as_text=True)[:200])
+
+    # 权限门：未声明 ai.use 的插件取不到凭据
+    noai = io.BytesIO()
+    with zipfile.ZipFile(noai, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "id": "noai_plugin", "name": "无 AI 权限", "version": "1.0.0",
+            "entry": "plugin:create_app", "permissions": ["students.read"]}))
+        zf.writestr("plugin.py", (
+            "from flask import Flask\n"
+            "def create_app(ctx):\n"
+            "    app = Flask(__name__)\n"
+            "    @app.get('/go')\n"
+            "    def go():\n"
+            "        try:\n"
+            "            cfg = ctx.ai.config()\n"
+            "            return 'GOT:%s' % cfg.get('api_key')\n"
+            "        except Exception as exc:\n"
+            "            return 'ERR:%s' % exc\n"
+            "    return app\n"))
+    r = upload(teacher, noai.getvalue(), "noai.zip")
+    check("无 AI 权限的插件可安装", r.status_code == 200, r.get_data(as_text=True)[:200])
+    r = teacher.get("/plug/noai_plugin/go")
+    body = r.get_data(as_text=True)
+    check("未声明 ai.use 时取不到凭据",
+          "ERR:" in body and "ai.use" in body and "sk-plugin-test-key" not in body, body[:300])
+    teacher.post("/api/plugins/noai_plugin/uninstall", json={"purge_data": False},
+                 headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+
+    # 总开关关闭后插件取不到凭据
+    r = teacher.put("/api/ai/config",
+                    json={"api_base": f"http://127.0.0.1:{ai_port}/v1", "enabled": False},
+                    headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    check("可关闭 AI 总开关", r.status_code == 200, r.get_data(as_text=True)[:200])
+    r = teacher.get("/plug/ai_comment/console")
+    check("关闭后插件页显示未就绪", "未就绪" in r.get_data(as_text=True),
+          r.get_data(as_text=True)[:200])
+
+    httpd.shutdown()
+
     print("\n[16] 异常插件不影响主站")
     bad = io.BytesIO()
     with zipfile.ZipFile(bad, "w") as zf:

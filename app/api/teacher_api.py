@@ -1414,3 +1414,90 @@ def api_plugin_controls_set():
     handle.ctx.settings.set(key, value)
     audit("settings_update", f"plugin:{pid}:{key}={value}")
     return _ok(pid=pid, key=key, value=value)
+
+
+# ======================= AI 服务配置 =======================
+
+@bp.get("/ai/config")
+@teacher_required
+def api_ai_config_get():
+    """读取 AI 配置（**不回显明文 KEY**，只给掩码）。"""
+    from .. import ai as ai_mod
+
+    data_dir = current_app.config["DATA_DIR"]
+    cfg = ai_mod.get_public_config(data_dir)
+    return jsonify(cfg)
+
+
+@bp.put("/ai/config")
+@teacher_required
+def api_ai_config_put():
+    """保存 AI 配置。KEY 留空表示保持原值不变。"""
+    from .. import ai as ai_mod
+
+    body = _body()
+    data_dir = current_app.config["DATA_DIR"]
+    try:
+        cfg = ai_mod.save_config(
+            api_base=str(body.get("api_base") or "").strip(),
+            api_key=str(body.get("api_key") or ""),
+            model=str(body.get("model") or "").strip(),
+            timeout=int(body.get("timeout") or 0),
+            enabled=bool(body.get("enabled")),
+            data_dir=data_dir,
+            actor=str(body.get("actor") or "teacher"),
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    except RuntimeError as exc:
+        return _err(str(exc), 500)
+    audit("ai_config_update",
+          f"api_base={cfg.get('api_base', '')} enabled={cfg.get('enabled')}"
+          f"{'（已更新 KEY）' if str(body.get('api_key') or '').strip() else ''}")
+    return _ok(config=cfg)
+
+
+@bp.delete("/ai/config")
+@teacher_required
+def api_ai_config_clear():
+    """清空 AI 配置并关闭总开关。"""
+    from .. import ai as ai_mod
+
+    ai_mod.clear_config(current_app.config["DATA_DIR"])
+    audit("ai_config_clear", "已清空 AI 配置")
+    return _ok()
+
+
+@bp.post("/ai/test")
+@teacher_required
+def api_ai_test():
+    """连通性自检：用当前配置发一个极短请求。"""
+    from .. import ai as ai_mod
+
+    res = ai_mod.test_connection(current_app.config["DATA_DIR"])
+    audit("ai_test", f"ok={res.get('ok')} {res.get('error', '')[:120]}")
+    return jsonify(res)
+
+
+@bp.post("/ai/draft")
+@teacher_required
+def api_ai_draft():
+    """平台侧功能直接用 AI 服务生成公告初稿。"""
+    from .. import ai as ai_mod
+
+    body = _body()
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        return _err("请填写想通知的内容")
+    if len(prompt) > 500:
+        return _err("输入过长（最多 500 字）")
+
+    res = ai_mod.chat(
+        prompt,
+        system=("你是班主任助手。请写一条面向学生的简短通知："
+                "口语化、说清时间地点与要求，不超过 120 字，只输出通知正文。"),
+        data_dir=current_app.config["DATA_DIR"],
+    )
+    if not res.get("ok"):
+        return _err(res.get("error") or "AI 服务调用失败")
+    return _ok(text=res.get("text") or "")

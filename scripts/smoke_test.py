@@ -605,6 +605,115 @@ port = 8123
     check("协议相对地址被拒绝", normalize_link("//evil.example.com") == "")
     check("站内相对路径放行", normalize_link("/plug/x/y") == "/plug/x/y")
 
+    # ---------------- [12c] AI 服务配置（地址 + KEY，全局共用） ----------------
+    print("\n[12c] AI 服务：配置保管、权限门与插件自取凭据")
+    from app import ai as ai_mod
+    from app.db import query, query_one
+
+    # 12c.1 地址校验：只放行 http/https
+    check("地址规范化去尾斜杠",
+          ai_mod.normalize_api_base("https://api.openai.com/v1/") == "https://api.openai.com/v1")
+    for bad in ("file:///etc/passwd", "ftp://x.com", "javascript:alert(1)", ""):
+        try:
+            ai_mod.normalize_api_base(bad)
+            check(f"拒绝非法地址 {bad!r}", False, "竟然通过了")
+        except ValueError:
+            check(f"拒绝非法地址 {bad!r}", True)
+    check("KEY 掩码不露明文", "abcd" not in ai_mod.mask_key("sk-abcdefghijklmn"))
+
+    # 12c.2 教师端保存配置，KEY 加密落库
+    with app.app_context():
+        data_dir = app.config["DATA_DIR"]
+        cfg = ai_mod.save_config(
+            api_base="https://api.test.local/v1", api_key="sk-smoke-0123456789",
+            model="test-model", timeout=30, enabled=True,
+            data_dir=data_dir, actor="admin")
+        check("保存后掩码可见", cfg.get("key_masked", "").endswith("6789"), cfg)
+        check("保存后不回显明文 KEY", "sk-smoke-0123456789" not in str(cfg), cfg)
+        check("保存后开关为开", cfg.get("enabled") is True, cfg)
+
+        row = query_one("SELECT api_key_enc FROM ai_settings WHERE id=1")
+        check("主库存的是密文",
+              bool(row) and "sk-smoke-0123456789" not in (row["api_key_enc"] or ""),
+              (row["api_key_enc"][:40] if row else None))
+        keyring = ai_mod.keyring_path(data_dir)
+        check("主密钥文件已生成", keyring.exists(), str(keyring))
+        if keyring.exists():
+            mode = os.stat(keyring).st_mode & 0o777
+            check("主密钥文件权限 0600", mode == 0o600, oct(mode))
+
+        # 12c.3 读取配置不泄漏明文
+        pub = ai_mod.get_public_config(data_dir)
+        check("公开配置不含明文 KEY", "sk-smoke-0123456789" not in str(pub), pub)
+
+        # 12c.4 平台侧 chat 走同一份凭据
+        res = ai_mod.chat("ping", data_dir=data_dir)
+        check("未配置/不可达时 chat 返回失败而不是抛异常",
+              res.get("ok") is False and bool(res.get("error")), res)
+
+    # 12c.5 教师端 AI 页与 API
+    r = teacher.get("/teacher/ai")
+    html = r.get_data(as_text=True)
+    check("AI 服务页 200", r.status_code == 200, r.status_code)
+    check("AI 页含配置表单", 'id="ai-form"' in html, html[:200])
+    check("AI 页不回显明文 KEY", "sk-smoke-0123456789" not in html, "页面泄露了 KEY")
+
+    r = teacher.get("/api/ai/config")
+    body = r.get_data(as_text=True)
+    check("AI 配置 API 不回显明文 KEY", "sk-smoke-0123456789" not in body, body[:200])
+    check("AI 配置 API 给出掩码",
+          (r.get_json() or {}).get("key_masked", "").endswith("6789"), body[:200])
+
+    r = teacher.put("/api/ai/config", json={"api_base": "file:///etc/passwd"},
+                    headers={"X-CSRF-Token": csrf(teacher), "X-Requested-With": "fetch"})
+    check("地址非法时保存被拒", r.status_code == 400, r.status_code)
+    with app.app_context():
+        kept = query_one("SELECT api_base FROM ai_settings WHERE id=1")
+    check("地址非法时不落库",
+          kept["api_base"] == "https://api.test.local/v1", dict(kept))
+
+    # 12c.6 权限门：未声明 ai.use 的插件取不到凭据
+    from app.plugins.host_api import PermissionDenied, PluginContext
+    from app.plugins.manifest import parse_manifest
+    from app.plugins.registry import PluginRegistry
+
+    reg = PluginRegistry()
+    man_no = parse_manifest({"id": "noai", "name": "无 AI 权限", "version": "1.0.0",
+                              "entry": "plugin:create_app", "permissions": ["students.read"]})
+    ctx_no = PluginContext(app, man_no, reg, os.path.join(tmp, "noai"))
+    try:
+        ctx_no.ai.config()
+        check("未声明 ai.use 取不到凭据", False, "竟然拿到了")
+    except PermissionDenied:
+        check("未声明 ai.use 取不到凭据", True)
+    except Exception as exc:
+        check("未声明 ai.use 取不到凭据", False, f"{type(exc).__name__}: {exc}")
+
+    man_yes = parse_manifest({"id": "withai", "name": "有 AI 权限", "version": "1.0.0",
+                              "entry": "plugin:create_app", "permissions": ["ai.use"]})
+    ctx_yes = PluginContext(app, man_yes, reg, os.path.join(tmp, "withai"))
+    with app.app_context():
+        got = ctx_yes.ai.config()
+    check("声明 ai.use 后可取到地址与 KEY",
+          got.get("api_base") == "https://api.test.local/v1" and got.get("api_key") == "sk-smoke-0123456789",
+          got)
+
+    # 12c.7 取用凭据写审计
+    with app.app_context():
+        acts = [r["action"] for r in query("SELECT action FROM audit_logs")]
+    check("取用 AI 凭据写审计", any("ai_config_read" in a for a in acts),
+          acts[-6:] if acts else [])
+
+    # 12c.8 总开关关闭后取不到凭据
+    with app.app_context():
+        ai_mod.save_config(api_base="https://api.test.local/v1", enabled=False,
+                           data_dir=data_dir, actor="admin")
+        off = ctx_yes.ai.config()
+    check("关闭总开关后凭据不可用", off.get("enabled") is False, off)
+    with app.app_context():
+        ai_mod.save_config(api_base="https://api.test.local/v1", api_key="sk-smoke-0123456789",
+                           enabled=True, data_dir=data_dir, actor="admin")
+
     # ---------------- [13] 子路径部署（base_path=/battle） ----------------
     print("\n[13] 子路径部署（base_path=/battle）")
     sub_cfg = os.path.join(tmp, "sub.ini")
