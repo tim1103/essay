@@ -1,0 +1,21 @@
+{# 学生端视图：服务端渲染的 HTML 片段，由主站内联到学生端页面（不使用 iframe）。
+   兼容性红线：不写 inline <script>、不写 on* 事件属性、不用 100vh / position:fixed、
+   不嵌套纵向滚动容器、不用外部资源。 #}
+<div class="plug-card" id="ac-root">
+  <h3>我的点评</h3>
+  <p class="ac-note">老师用 AI 生成的学情点评，会同时出现在这里和「消息中心」。</p>
+
+  {% if items %}
+  {% for c in items %}
+  <div class="ac-item">
+    <div class="ac-head">
+      <span class="ac-time">{{ c.created_at }}</span>
+      {% if c.model %}<span class="ac-model">{{ c.model }}</span>{% endif %}
+    </div>
+    <div class="ac-text">{{ c.content }}</div>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="ac-note">还没有收到点评。老师生成后会推送到你的「消息中心」。</p>
+  {% endif %}
+</div>
