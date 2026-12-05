@@ -78,6 +78,8 @@ def _plugin_teacher_views() -> list[dict]:
             "title": view.title,
             "path": view.path if str(view.path or "/").startswith("/") else "/" + str(view.path),
             "mode": view.mode,
+            # 插件自报的角标（ctx.badge(n)）：挂在该插件第一个入口上
+            "badge": getattr(handle, "badge", 0) if view is handle.manifest.teacher_views[0] else 0,
         })
     return out
 
@@ -582,12 +584,15 @@ def plugins_page():
     known = {r["id"]: dict(r) for r in query("SELECT * FROM plugins")}
     pids = sorted(set(list(known.keys()) + registry.ids()))
     items = []
+    from ..plugins.loader import list_versions
+
     for pid in pids:
         handle = registry.get(pid)
         meta = known.get(pid, {})
+        versions = list_versions(current_app, pid)
         items.append({
             "id": pid,
-            "name": (handle.manifest.name if handle else meta.get("name", pid)),
+            "name": (handle.manifest.name if handle else (meta.get("name") or pid)),
             "version": (handle.version if handle else meta.get("version", "")),
             "author": (handle.manifest.author if handle else meta.get("author", "")),
             "description": (handle.manifest.description if handle else meta.get("description", "")),
@@ -604,6 +609,12 @@ def plugins_page():
             "controls": (len(handle.manifest.controls) if handle else 0),
             "error": meta.get("error", ""),
             "installed_at": meta.get("installed_at", ""),
+            "db_status": meta.get("status", ""),
+            "versions": versions,
+            # 能不能回滚：至少要有两个历史版本，且当前不是"异常"状态
+            "can_rollback": len(versions) > 1,
+            # "重新加载"只给加载失败（status=error）用；正常停用的仍然显示"启用"
+            "retryable": handle is None and bool(versions) and meta.get("status") == "error",
         })
     return render_template("teacher/plugins.html", active="plugins", items=items,
                            plugin_enabled=current_app.config.get("PLUGIN_ENABLED", True))

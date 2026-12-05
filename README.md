@@ -135,7 +135,7 @@ essay_platform/
 
 ---
 
-## 3.5 插件系统（v1.5.0+）
+## 3.5 插件系统（v1.5.0+，v1.9.0 加固）
 
 教师端新增「插件」页：**上传一个 ZIP 插件包即可安装，立即生效，无需重启服务器**。
 
@@ -152,14 +152,17 @@ python3 scripts/package_plugin.py ai_comment
 | 能力 | 说明 |
 |---|---|
 | 插件形态 | 一个独立的 Flask 应用（`create_app(ctx) -> Flask`）+ 一个 `manifest.json`，打成 ZIP |
-| 宿主 API | 读取学生名单、读写自己的配置、读平台管控生效值、写审计、调用其它插件、**推送消息给用户**、**取用 AI 凭据** |
+| 宿主 API | 读取学生名单 / **文件元信息与正文** / **成绩**、读写自己的配置、读平台管控生效值、写审计、调用其它插件、**推送消息给用户**、**取用 AI 凭据**、**订阅平台事件**、**后台任务** |
 | 插件间 API | `ctx.expose_api()` 暴露、`ctx.call_plugin()` 调用（同进程直调，带深度上限） |
 | 插件数据库 | 插件自管：`data/plugins/<id>/data/plugin.db`，**不进主库** |
 | 学生端 | 插件视图以**服务端片段注入**内联到学生端页面（**不使用 iframe**，规避平板浏览器 iframe 阉割带来的兼容问题） |
 | 教师端 | 插件视图自动进入教师端左侧导航的「插件面板」分组；整页用同源 iframe 承载、片段直接内联，两种都保留主站框架 |
 | 管控融合 | 功能管控页新增「插件管控」卡片，插件声明的开关在此统一管理；关闭后学生端入口即时消失 |
 | 升级回滚 | 新版本加载成功才切换，失败保留旧版本；历史版本可回滚 |
-| 依赖 | 不新增任何第三方依赖；插件只能用主机已装库（内网不执行 pip） |
+| 依赖 | 不新增任何第三方依赖；插件只能用主机已装库（内网不执行 pip，缺依赖时安装会给出 `pip install` 指引） |
+| 事件钩子 | `ctx.on("file.uploaded" / "file.converted" / "grade.published" / "plugin.enabled")`，异步执行不阻塞主流程 |
+| 后台任务 | `ctx.jobs.submit()` 把耗时的 AI 调用挪出请求线程，前端拿 job_id 轮询进度 |
+| 安全加固 | 插件 id 路径穿越拦截（曾可删 `data/`）、权限拒绝写审计、插件模块命名空间隔离、宿主会话 cookie 不透传、请求体超限返 413 |
 
 开发文档见 **[`docs/插件开发手册.md`](docs/插件开发手册.md)**。
 
@@ -241,7 +244,7 @@ cfg = ctx.ai.config()
 其它辅助脚本：
 
 ```bash
-python3 scripts/plugin_test.py       # 插件系统端到端自检（134 项）
+python3 scripts/plugin_test.py       # 插件系统端到端自检（193 项，含安全/生命周期回归）
 python3 scripts/smoke_test.py        # 主站端到端自检（192 项）
 python3 scripts/plugin_shots.py      # 插件界面截图
 python3 scripts/message_shots.py     # 消息中心截图（推送台 / 消息中心 / 一键已读）

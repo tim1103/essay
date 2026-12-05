@@ -26,6 +26,8 @@ class PluginHandle:
         self.code_dir = code_dir
         self.apis: dict = {}        # 插件通过 ctx.expose_api() 暴露的 API
         self.loaded_at = time.time()
+        # 左导航角标（插件通过 ctx.badge(n) 设置；0 表示不显示）
+        self.badge = 0
         # 运行统计（教师端「插件运行看板」用）
         self.calls = 0
         self.errors = 0
@@ -119,11 +121,15 @@ class PluginRegistry:
             )
         self._depth.n = depth + 1
         started = time.perf_counter()
+        ok = False
         try:
-            return fn(**kwargs)
+            result = fn(**kwargs)
+            ok = True
+            return result
         finally:
             self._depth.n = depth
-            handle.record(True, (time.perf_counter() - started) * 1000)
+            # 失败要记 errors：以前这里写死 True，看板的错误率永远是 0
+            handle.record(ok, (time.perf_counter() - started) * 1000)
 
     # ---------------- 声明汇总（供主站渲染导航 / 管控页） ----------------
 

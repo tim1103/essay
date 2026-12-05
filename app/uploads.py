@@ -394,7 +394,8 @@ def confirm(app, token: str, options: dict) -> dict:
                     (fid, "class" if scope_type in ("class", "multi_class") else
                      ("group" if scope_type == "group" else "student"), t),
                 )
-            created.append({"id": fid, "fmt_key": it["fmt_key"], "scope_type": scope_type})
+            created.append({"id": fid, "fmt_key": it["fmt_key"], "scope_type": scope_type,
+                            "title": it["title"]})
             if is_teacher_only:
                 teacher_only += 1
                 if status != "matched":
@@ -413,6 +414,19 @@ def confirm(app, token: str, options: dict) -> dict:
             enqueue(c["id"], "video")
 
     shutil.rmtree(_session_dir(cfg, token), ignore_errors=True)
+
+    # 平台事件：插件可以用 ctx.on("file.uploaded", ...) 订阅（异步、不阻塞上传）
+    try:
+        from .plugins.host_api import emit_event
+
+        for c in created:
+            emit_event("file.uploaded", {
+                "file_id": c["id"], "title": c.get("title", ""),
+                "fmt_key": c["fmt_key"], "scope_type": c["scope_type"],
+            })
+    except Exception:
+        pass
+
     return {"published": published, "teacher_only": teacher_only, "pending": pending, "total": len(created)}
 
 

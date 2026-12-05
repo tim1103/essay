@@ -101,6 +101,10 @@ def load_config(ini_path: str | None = None) -> dict:
         "PLUGIN_ENABLED": _bool(get("plugin", "enabled", True), True),
         "PLUGIN_MAX_PACKAGE_MB": _int(get("plugin", "max_package_mb", 50), 50),
         "PLUGIN_MAX_PACKAGE_BYTES": _int(get("plugin", "max_package_mb", 50), 50) * MB,
+        # 插件请求体上限（超过直接 413，不再"吞掉 body 变 400"）
+        "PLUGIN_MAX_BODY_BYTES": _int(get("plugin", "max_body_mb", 8), 8) * MB,
+        # 插件排障模式：ctx.debug() 返回请求快照
+        "PLUGIN_DEBUG": _bool(get("plugin", "debug", False), False),
     }
     os.makedirs(cfg["DB_DIR"], exist_ok=True)
     return cfg

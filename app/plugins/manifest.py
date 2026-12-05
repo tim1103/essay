@@ -2,6 +2,10 @@
 
 约定：manifest 里的字段全部由插件作者书写，宿主只做校验，不做解释。
 校验失败一律抛 ManifestError，调用方负责转成用户可读的提示。
+
+设计原则：**宁可安装时拒绝，也不要在运行时 500**。所以这里的类型转换
+（bool / int）全部显式处理，`"false"`、`"abc"` 这类写法要么被正确理解，
+要么给出人能看懂的报错，绝不让 ValueError 冒到接口层变成 500。
 """
 from __future__ import annotations
 
@@ -14,34 +18,81 @@ from pathlib import Path
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{2,31}$")
 # 版本：1.0 / 1.0.2
 VERSION_RE = re.compile(r"^\d+(\.\d+){0,2}$")
-# 入口：module:function
-ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*:[A-Za-z_][A-Za-z0-9_]*$")
+# 入口：module:function；模块名允许点号（支持 sub.module 这种子目录组织）
+ENTRY_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"
+)
+# 视图路径：站内路径，禁止 .. 与协议头
+VIEW_PATH_RE = re.compile(r"^/[A-Za-z0-9_\-./]*$")
 
 # 权限码白名单：与 host_api 里实际开放的能力一一对应
 PERMISSIONS = {
     "students.read": "读取学生名单",
     "settings.read": "读取平台管控生效值",
-    "settings.write": "修改平台平台管控开关",
+    "settings.write": "修改平台管控开关",
     "audit.write": "写平台审计日志",
-    "files.read": "读取平台文件元信息",
+    "files.read": "读取平台文件元信息与正文",
+    "grades.read": "读取平台成绩",
     "notify.push": "向学生推送消息通知",
     "ai.use": "读取平台 AI 服务地址与 KEY",
 }
 
 # 管控项类型
-CONTROL_TYPES = ("bool", "int", "text")
+CONTROL_TYPES = ("bool", "int", "text", "textarea", "select", "secret")
+# 文本类管控项的默认长度上限
+TEXT_MAX_DEFAULT = {"text": 2000, "textarea": 4000, "secret": 2000}
 
 # 插件视图的呈现方式
 VIEW_MODES = ("inline", "page")
+
+# 插件包硬限制（解压前 / 解压中）
+MAX_PACKAGE_BYTES = 50 * 1024 * 1024
+MAX_ENTRIES = 2000
+MAX_ENTRY_BYTES = 32 * 1024 * 1024
+MAX_TOTAL_BYTES = 256 * 1024 * 1024
 
 
 class ManifestError(Exception):
     """manifest 不合法（缺字段、类型错、越权声明等）。"""
 
 
+def _as_bool(value, default: bool = False) -> bool:
+    """把 JSON 里的各种写法统一成 bool。
+
+    ``bool("false")`` 是 True —— 这是 Python 的经典坑，作者写 ``"hidden": "false"``
+    时会得到与预期相反的结果，所以在入口处显式判一次。
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "是"):
+        return True
+    if text in ("0", "false", "no", "off", "否", ""):
+        return False
+    return default
+
+
+def _as_int(value, default: int, where: str) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ManifestError(f"{where} 必须是整数，当前为 {value!r}") from None
+
+
 @dataclass
 class ControlSpec:
-    """插件声明的一个管控开关。"""
+    """插件声明的一个管控开关。
+
+    支持的 type：``bool`` / ``int`` / ``text`` / ``textarea`` / ``select`` / ``secret``。
+    ``secret`` 在教师端界面上掩码显示（教师重新填写才会覆盖），适合放插件自己的
+    第三方 token；注意它只是「界面掩码」，值仍存在插件自己的库里（见手册 §7.1）。
+    """
 
     key: str
     label: str
@@ -50,12 +101,18 @@ class ControlSpec:
     default: object = True
     min: int = 0
     max: int = 100000
+    rows: int = 4
+    max_len: int = 2000
+    options: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "key": self.key, "label": self.label, "desc": self.desc,
             "type": self.type, "default": self.default,
             "min": self.min, "max": self.max,
+            "rows": self.rows, "max_len": self.max_len,
+            "options": list(self.options),
+            "secret": self.type == "secret",
         }
 
 
@@ -66,7 +123,7 @@ class ViewSpec:
     key: str
     title: str
     path: str = "/"
-    # inline = 片段注入到主页面；page = 独立整页（顶层导航）
+    # inline = 片段注入到主页面；page = 独立整页（顶层导航 / 教师端 iframe）
     mode: str = "inline"
     hidden: bool = False
     order: int = 100
@@ -119,6 +176,9 @@ class Manifest:
     def attr_name(self) -> str:
         return self.entry.split(":", 1)[1]
 
+    def control(self, key: str):
+        return next((c for c in self.controls if c.key == key), None)
+
     def to_dict(self) -> dict:
         return {
             "id": self.id, "name": self.name, "version": self.version,
@@ -150,6 +210,8 @@ def _parse_controls(raw_list: list, where: str) -> list:
         label = str(item.get("label") or "").strip()
         if not key:
             raise ManifestError(f"{where} 缺少 key")
+        if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$", key):
+            raise ManifestError(f"{where}「{key}」key 只能包含字母、数字、下划线")
         if not label:
             raise ManifestError(f"{where}「{key}」缺少 label")
         if key in seen:
@@ -158,20 +220,50 @@ def _parse_controls(raw_list: list, where: str) -> list:
         ctype = str(item.get("type") or "bool").strip()
         if ctype not in CONTROL_TYPES:
             raise ManifestError(f"{where}「{key}」type 必须是 {', '.join(CONTROL_TYPES)}")
+
         default = item.get("default", True if ctype == "bool" else (0 if ctype == "int" else ""))
+        options: list = []
         if ctype == "bool":
-            default = bool(default)
+            default = _as_bool(default, True)
         elif ctype == "int":
             try:
                 default = int(default)
             except (TypeError, ValueError):
-                raise ManifestError(f"{where}「{key}」default 必须是整数")
+                raise ManifestError(f"{where}「{key}」default 必须是整数") from None
+        elif ctype == "select":
+            raw_options = item.get("options")
+            if not isinstance(raw_options, list) or not raw_options:
+                raise ManifestError(f"{where}「{key}」type=select 必须给出非空的 options 数组")
+            for opt in raw_options:
+                if isinstance(opt, dict):
+                    value = str(opt.get("value", "")).strip()
+                    text = str(opt.get("label") or value).strip()
+                else:
+                    value = text = str(opt).strip()
+                if not value:
+                    raise ManifestError(f"{where}「{key}」的 options 里有空 value")
+                options.append({"value": value, "label": text})
+            allowed = {o["value"] for o in options}
+            default = str(default or options[0]["value"])
+            if default not in allowed:
+                raise ManifestError(f"{where}「{key}」default 不在 options 里：{default}")
         else:
             default = str(default)
+
+        min_v = _as_int(item.get("min", 0), 0, f"{where}「{key}」min")
+        max_v = _as_int(item.get("max", 100000), 100000, f"{where}「{key}」max")
+        if ctype == "int" and min_v > max_v:
+            raise ManifestError(f"{where}「{key}」min 不能大于 max")
+        rows = _as_int(item.get("rows", 4), 4, f"{where}「{key}」rows")
+        rows = max(2, min(20, rows))
+        max_len = _as_int(item.get("max_len", TEXT_MAX_DEFAULT.get(ctype, 2000)),
+                          TEXT_MAX_DEFAULT.get(ctype, 2000), f"{where}「{key}」max_len")
+        max_len = max(1, min(20000, max_len))
+
         out.append(ControlSpec(
             key=key, label=label, desc=str(item.get("desc") or ""),
-            type=ctype, default=default,
-            min=int(item.get("min", 0)), max=int(item.get("max", 100000)),
+            type=ctype, default=default, min=min_v, max=max_v,
+            rows=rows, max_len=max_len, options=options,
         ))
     return out
 
@@ -197,10 +289,12 @@ def _parse_views(raw_list: list, where: str) -> list:
         path = str(item.get("path") or "/").strip()
         if not path.startswith("/"):
             path = "/" + path
+        if ".." in path or not VIEW_PATH_RE.match(path):
+            raise ManifestError(f"{where}「{key}」path 非法：{path}（只允许站内相对路径）")
         out.append(ViewSpec(
             key=key, title=title, path=path, mode=mode,
-            hidden=bool(item.get("hidden", False)),
-            order=int(item.get("order", 100)),
+            hidden=_as_bool(item.get("hidden", False)),
+            order=_as_int(item.get("order", 100), 100, f"{where}「{key}」order"),
             visible_control=str(item.get("visible_control") or "").strip(),
         ))
     out.sort(key=lambda v: (v.order, v.key))
@@ -244,7 +338,7 @@ def parse_manifest(data: dict) -> Manifest:
         raise ManifestError("version 非法：形如 1.0 或 1.0.2")
     entry = str(data.get("entry") or "").strip()
     if not ENTRY_RE.match(entry):
-        raise ManifestError("entry 非法：形如 plugin:create_app")
+        raise ManifestError("entry 非法：形如 plugin:create_app（模块名可带子目录，如 sub.module:create_app）")
 
     perms = [str(p).strip() for p in _as_list(data.get("permissions"), "permissions") if str(p).strip()]
     unknown = [p for p in perms if p not in PERMISSIONS]
@@ -253,8 +347,25 @@ def parse_manifest(data: dict) -> Manifest:
             "未知的权限声明：" + "、".join(unknown)
             + "；可用权限：" + "、".join(sorted(PERMISSIONS))
         )
+    if len(set(perms)) != len(perms):
+        raise ManifestError("permissions 有重复项")
 
     requirements = [str(r).strip() for r in _as_list(data.get("requirements"), "requirements") if str(r).strip()]
+
+    controls = _parse_controls(_as_list(data.get("controls"), "controls"), "controls")
+    teacher_views = _parse_views(_as_list(data.get("teacher_views"), "teacher_views"), "teacher_views")
+    student_views = _parse_views(_as_list(data.get("student_views"), "student_views"), "student_views")
+
+    # visible_control 指向不存在的管控项时，入口会「永远可见」——静默失效最难查，
+    # 所以在安装时直接拒绝，让作者在上传那一刻就知道写错了。
+    known_controls = {c.key for c in controls}
+    for views, where in ((teacher_views, "teacher_views"), (student_views, "student_views")):
+        for view in views:
+            if view.visible_control and view.visible_control not in known_controls:
+                raise ManifestError(
+                    f"{where}「{view.key}」的 visible_control 指向不存在的管控项："
+                    f"{view.visible_control}（已声明：{'、'.join(sorted(known_controls)) or '无'}）"
+                )
 
     return Manifest(
         id=pid,
@@ -265,9 +376,9 @@ def parse_manifest(data: dict) -> Manifest:
         description=str(data.get("description") or "")[:400],
         permissions=perms,
         apis=_parse_apis(_as_list(data.get("apis"), "apis")),
-        teacher_views=_parse_views(_as_list(data.get("teacher_views"), "teacher_views"), "teacher_views"),
-        student_views=_parse_views(_as_list(data.get("student_views"), "student_views"), "student_views"),
-        controls=_parse_controls(_as_list(data.get("controls"), "controls"), "controls"),
+        teacher_views=teacher_views,
+        student_views=student_views,
+        controls=controls,
         requirements=requirements,
         raw=data,
     )
@@ -279,7 +390,11 @@ def load_manifest_file(code_dir: Path) -> Manifest:
     if not path.is_file():
         raise ManifestError("插件包内缺少 manifest.json")
     try:
+        if path.stat().st_size > 256 * 1024:
+            raise ManifestError("manifest.json 过大（超过 256KB）")
         data = json.loads(path.read_text(encoding="utf-8"))
+    except ManifestError:
+        raise
     except (OSError, ValueError) as exc:
         raise ManifestError(f"manifest.json 解析失败：{exc}") from exc
     return parse_manifest(data)

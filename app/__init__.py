@@ -12,7 +12,7 @@ from .config import load_config
 from .security import csrf_token, csrf_valid, current_student, current_teacher, hash_password
 from .utils import FORMAT_LABEL, ensure_dir, human_size, parse_ts
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 _maintenance_started = False
 
@@ -134,7 +134,9 @@ def create_app(config_path: str | None = None) -> Flask:
     @app.before_request
     def _guard():
         if request.method in ("POST", "PUT", "PATCH", "DELETE") and not csrf_valid():
-            if request.path.startswith("/api/"):
+            # 插件的写请求一律给 JSON：/plug/* 是给插件的 fetch 用的，
+            # 返回 "页面已过期" 的 HTML 会让 `r.json()` 直接抛解析错误。
+            if request.path.startswith("/api/") or request.path.startswith("/plug/"):
                 return jsonify({"error": "csrf", "message": "页面已过期，请刷新后重试"}), 400
             return render_template("error.html", title="请求已过期", message="页面已过期，请刷新后重试。"), 400
         return None

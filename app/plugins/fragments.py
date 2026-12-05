@@ -71,18 +71,27 @@ def call_fragment(pid: str, path: str, method: str = "GET", query: str = "",
         captured["headers"] = headers
 
     started = time.perf_counter()
+    ok = False
     try:
         raw = b"".join(handle.app(environ, start_response))
+        ok = True
     except Exception:
         import traceback
         traceback.print_exc()
+        handle.record(False, (time.perf_counter() - started) * 1000)
         return 500, ""
-    elapsed = (time.perf_counter() - started) * 1000
-    handle.record(True, elapsed)
+    finally:
+        try:
+            # 请求结束就回收本线程的插件连接，避免长跑进程里连接越积越多
+            handle.ctx.close_db()
+        except Exception:
+            pass
     try:
         status = int(str(captured.get("status", "200 OK")).split()[0])
     except (TypeError, ValueError):
         status = 200
+    # 失败也要计数：以前这里写死 True，「插件运行」看板的错误率永远是 0
+    handle.record(ok and status < 500, (time.perf_counter() - started) * 1000)
     return status, raw.decode("utf-8", "replace")
 
 

@@ -119,6 +119,14 @@ def _set_status(db, file_id, status, preview_path=None, error=None):
         "UPDATE files SET preview_status=?, preview_path=COALESCE(?, preview_path), preview_error=? WHERE id=?",
         (status, preview_path, (error or "")[:800] or None, file_id),
     )
+    # 平台事件：转换完成（含视频转码 / 判定无需转换），插件可订阅后做后续处理
+    if status in ("ready", "none"):
+        try:
+            from .plugins.host_api import emit_event
+
+            emit_event("file.converted", {"file_id": file_id, "status": status})
+        except Exception:
+            pass
 
 
 def _soffice_to_pdf(src: str, outdir: str, cfg) -> str:

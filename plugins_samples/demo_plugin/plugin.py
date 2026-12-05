@@ -19,12 +19,12 @@ def create_app(ctx):
     app = Flask(__name__)
 
     # ---- 插件自己的数据库（独立文件、独立 WAL，与主库零锁竞争）----
-    conn = ctx.db()
-    conn.execute(
+    # ctx.db() 是**线程局部**连接：建表可以在这里做，但处理请求时一定要重新取，
+    # 不要把连接捕获进闭包（多线程下会串数据，宿主每个请求结束还会回收它）。
+    ctx.db().execute(
         "CREATE TABLE IF NOT EXISTS visit ("
         "id INTEGER PRIMARY KEY, sid TEXT, name TEXT, at TEXT)"
     )
-    conn.commit()
 
     # ---- 对外暴露的 API（别的插件可用 ctx.call_plugin 调）----
     def summarize(class_name=None):
@@ -58,12 +58,13 @@ def create_app(ctx):
         me = ctx.student
         if not me:
             return '<p class="muted">仅学生可查看本页面。</p>'
-        conn.execute(
+        db = ctx.db()   # 每请求现取（线程局部连接）
+        db.execute(
             "INSERT INTO visit (sid, name, at) VALUES (?,?,?)",
             (me.get("id", ""), me.get("name", ""), ctx.now()),
         )
-        visits = conn.execute("SELECT COUNT(*) AS c FROM visit").fetchone()["c"]
-        mine = conn.execute(
+        visits = db.execute("SELECT COUNT(*) AS c FROM visit").fetchone()["c"]
+        mine = db.execute(
             "SELECT COUNT(*) AS c FROM visit WHERE sid=?", (me.get("id", ""),)
         ).fetchone()["c"]
         classmates = ctx.students.list(class_name=me.get("class_name")) if me.get("class_name") else []

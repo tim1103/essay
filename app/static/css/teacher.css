@@ -735,6 +735,18 @@ table.data.matrix {
   white-space: nowrap;
 }
 .t-nav-ext { flex: 0 0 auto; font-size: 12px; color: var(--muted); }
+/* 插件自报的角标（ctx.badge(n)） */
+.t-nav-badge {
+  flex: 0 0 auto;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
 
 /* 插件页面容器 */
 .plug-wrap { display: flex; flex-direction: column; gap: 12px; }

@@ -73,6 +73,8 @@ sso_secret = test-sso-secret
 port = 8124
 [plugin]
 enabled = 1
+max_body_mb = 2
+debug = 1
 """)
 
     from app import create_app
@@ -108,7 +110,9 @@ enabled = 1
     check("安装接口 200", r.status_code == 200, r.get_data(as_text=True)[:300])
     check("安装返回 manifest", j.get("manifest", {}).get("id") == "demo_plugin", j)
 
+    from app.db import execute, query, query_one
     from app.plugins import get_registry
+    from app.utils import now_iso
 
     registry = get_registry()
     check("注册表已登记插件", "demo_plugin" in registry.ids(), registry.ids())
@@ -301,11 +305,11 @@ enabled = 1
     check("版本已回到 1.0.0", registry.get("demo_plugin").version == "1.0.0")
 
     print("\n[15] 卸载")
-    r = teacher.post("/api/plugins/demo_plugin/uninstall", json={"purge_data": False},
+    r = teacher.post("/api/plugins/demo_plugin/uninstall", json={"purge_data": False, "confirm": "demo_plugin"},
                      headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
     check("卸载 200", r.status_code == 200, r.get_data(as_text=True)[:200])
     check("卸载后路由 404", teacher.get("/plug/demo_plugin/panel").status_code == 404)
-    r = teacher.post("/api/plugins/wrongbook/uninstall", json={"purge_data": False},
+    r = teacher.post("/api/plugins/wrongbook/uninstall", json={"purge_data": False, "confirm": "wrongbook"},
                      headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
     check("错题本卸载 200", r.status_code == 200, r.get_data(as_text=True)[:200])
     check("错题本卸载后路由 404", teacher.get("/plug/wrongbook/dashboard").status_code == 404)
@@ -414,7 +418,7 @@ enabled = 1
     r = teacher.get("/plug/nopush_plugin/go")
     body = r.get_data(as_text=True)
     check("未声明 notify.push 时推送被拒", "ERR:" in body and "notify.push" in body, body[:300])
-    teacher.post("/api/plugins/nopush_plugin/uninstall", json={"purge_data": False},
+    teacher.post("/api/plugins/nopush_plugin/uninstall", json={"purge_data": False, "confirm": "nopush_plugin"},
                  headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
 
     print("\n[15c] 插件取用 AI 凭据并自行与服务商交互（ai.use）")
@@ -534,7 +538,7 @@ enabled = 1
     body = r.get_data(as_text=True)
     check("未声明 ai.use 时取不到凭据",
           "ERR:" in body and "ai.use" in body and "sk-plugin-test-key" not in body, body[:300])
-    teacher.post("/api/plugins/noai_plugin/uninstall", json={"purge_data": False},
+    teacher.post("/api/plugins/noai_plugin/uninstall", json={"purge_data": False, "confirm": "noai_plugin"},
                  headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
 
     # 总开关关闭后插件取不到凭据
@@ -630,8 +634,426 @@ enabled = 1
     check("片段内容出现在教师端页面", "片段内容 OK" in html)
     check("教师端导航仍在（inline 也保留框架）", 'class="t-nav"' in html)
 
-    teacher.post("/api/plugins/inline_plugin/uninstall", json={"purge_data": False},
+    teacher.post("/api/plugins/inline_plugin/uninstall", json={"purge_data": False, "confirm": "inline_plugin"},
                  headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+
+    # ============================================================
+    # [19] v1.9.0 修复项回归（安全 / 生命周期 / 加载隔离 / API）
+    # ============================================================
+    print("\n[19] v1.9.0 修复项回归")
+
+    def pkg(files: dict, version="1.0.0", pid="reg_plugin", **manifest_extra) -> bytes:
+        """按 {文件名: 内容} 造一个插件包。"""
+        manifest = {"id": pid, "name": pid, "version": version, "entry": "plugin:create_app"}
+        manifest.update(manifest_extra)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+            for name, content in files.items():
+                zf.writestr(name, content)
+        return buf.getvalue()
+
+    # ---- 19.1 路径穿越：不能删 data 目录 ----
+    data_dir = os.path.join(tmp, "data")
+    r = teacher.post("/api/plugins/..%2Funinstall",
+                     json={"purge_data": True, "confirm": ".."},
+                     headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+    check("路径穿越卸载被拒（400）", r.status_code == 400, r.status_code)
+    check("data 目录仍在", os.path.isdir(data_dir), data_dir)
+    check("主库文件仍在", os.path.exists(os.path.join(data_dir, "db", "platform.sqlite3")))
+    from app.plugins.loader import PluginError, uninstall as loader_uninstall
+
+    try:
+        loader_uninstall(app, get_registry(), "../../etc", purge_data=True)
+        check("loader 层拦截非法 id", False, "居然没报错")
+    except PluginError as exc:
+        check("loader 层拦截非法 id", "非法" in str(exc), str(exc))
+
+    # ---- 19.2 停用 → 启用 → 重启（新建 app 实例）后插件还在 ----
+    cyc = pkg({"plugin.py": "from flask import Flask\n"
+                            "def create_app(ctx):\n"
+                            "    app = Flask(__name__)\n"
+                            "    @app.get('/ping')\n"
+                            "    def ping():\n"
+                            "        return 'pong'\n"
+                            "    return app\n"}, pid="cyc_plugin")
+    r = upload(teacher, cyc, "cyc.zip")
+    check("安装生命周期测试插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+    teacher.post("/api/plugins/cyc_plugin/disable", headers={"X-CSRF-Token": csrf(teacher)})
+    with app.app_context():
+        row = query_one("SELECT name, version, status FROM plugins WHERE id='cyc_plugin'")
+    check("停用后仍保留插件名", bool(row and row["name"]), dict(row) if row else None)
+    check("停用后状态为 disabled", bool(row and row["status"] == "disabled"), dict(row) if row else None)
+    teacher.post("/api/plugins/cyc_plugin/enable", headers={"X-CSRF-Token": csrf(teacher)})
+    with app.app_context():
+        row = query_one("SELECT status FROM plugins WHERE id='cyc_plugin'")
+    check("启用后状态写回 enabled", bool(row and row["status"] == "enabled"), dict(row) if row else None)
+
+    app2 = create_app(cfg_path)          # 模拟服务重启
+    app2.config["TESTING"] = True
+    registry2 = get_registry()
+    check("重启后插件自动恢复", registry2.get("cyc_plugin") is not None, registry2.ids())
+    t2 = app2.test_client()
+    t2.get("/teacher/login")
+    t2.post("/teacher/login", data={"_csrf": csrf(t2), "username": "admin", "password": "Teach@2026"})
+    check("重启后可访问插件页面", t2.get("/plug/cyc_plugin/ping").status_code == 200)
+    # 后面统一用新实例（全局注册表已被新 app 重置）
+    app = app2
+    teacher = t2
+
+    # ---- 19.3 只声明 notify.push 也能推送（不再暗中依赖 students.read） ----
+    only_push = pkg({"plugin.py": "from flask import Flask\n"
+                                 "def create_app(ctx):\n"
+                                 "    app = Flask(__name__)\n"
+                                 "    @app.get('/push')\n"
+                                 "    def push():\n"
+                                 "        try:\n"
+                                 "            n = ctx.notify.push('只声明 notify.push 的推送',\n"
+                                 "                               class_name='高一(1)班')\n"
+                                 "            return 'PUSHED:%d' % n\n"
+                                 "        except Exception as exc:\n"
+                                 "            return 'ERR:%s' % exc\n"
+                                 "    return app\n"},
+                    pid="push_only", permissions=["notify.push"])
+    r = upload(teacher, only_push, "push_only.zip")
+    check("只声明 notify.push 的插件可安装", r.status_code == 200, r.get_data(as_text=True)[:200])
+    body = teacher.get("/plug/push_only/push").get_data(as_text=True)
+    check("只声明 notify.push 也能推送成功", body == "PUSHED:2", body[:200])
+
+    # ---- 19.4 PermissionDenied 继承 PermissionError，且拒绝写审计 ----
+    denied = pkg({"plugin.py": "from flask import Flask\n"
+                              "def create_app(ctx):\n"
+                              "    app = Flask(__name__)\n"
+                              "    @app.get('/try')\n"
+                              "    def go():\n"
+                              "        try:\n"
+                              "            ctx.platform.settings.set('grades_show', False)\n"
+                              "            return 'ALLOWED'\n"
+                              "        except PermissionError as exc:\n"
+                              "            return 'CAUGHT:%s' % type(exc).__name__\n"
+                              "    return app\n"}, pid="deny_plugin")
+    r = upload(teacher, denied, "deny.zip")
+    check("安装权限测试插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+    body = teacher.get("/plug/deny_plugin/try").get_data(as_text=True)
+    check("PermissionDenied 可被 except PermissionError 捕获", body.startswith("CAUGHT:"), body[:200])
+    with app.app_context():
+        rows = query("SELECT action FROM audit_logs WHERE action LIKE 'plugin:deny_plugin:%'")
+    check("越权调用写审计", any("permission_denied" in (r["action"] or "") for r in rows),
+          [r["action"] for r in rows])
+
+    # ---- 19.5 同名模块隔离 / 相对导入 / 升级后拿到新代码 ----
+    helper_tpl = ("VALUE = '{v}'\n")
+    plugin_rel = ("from flask import Flask\n"
+                  "from . import helper\n"
+                  "def create_app(ctx):\n"
+                  "    app = Flask(__name__)\n"
+                  "    @app.get('/v')\n"
+                  "    def v():\n"
+                  "        from . import helper as h\n"   # 请求期延迟导入也必须能用
+                  "        return h.VALUE\n"
+                  "    return app\n")
+    r = upload(teacher, pkg({"plugin.py": plugin_rel, "helper.py": helper_tpl.format(v="A")},
+                            pid="iso_a"), "iso_a.zip")
+    check("安装插件 A（带 helper）", r.status_code == 200, r.get_data(as_text=True)[:200])
+    r = upload(teacher, pkg({"plugin.py": plugin_rel, "helper.py": helper_tpl.format(v="B")},
+                            pid="iso_b"), "iso_b.zip")
+    check("安装插件 B（同名 helper）", r.status_code == 200, r.get_data(as_text=True)[:200])
+    check("A 拿到自己的 helper", teacher.get("/plug/iso_a/v").get_data(as_text=True) == "A")
+    check("B 不会串到 A 的 helper", teacher.get("/plug/iso_b/v").get_data(as_text=True) == "B")
+    r = upload(teacher, pkg({"plugin.py": plugin_rel, "helper.py": helper_tpl.format(v="A2")},
+                            pid="iso_a", version="2.0.0"), "iso_a2.zip")
+    check("升级插件 A 到 2.0.0", r.status_code == 200, r.get_data(as_text=True)[:200])
+    check("升级后 helper 已更新（不是旧代码）",
+          teacher.get("/plug/iso_a/v").get_data(as_text=True) == "A2",
+          teacher.get("/plug/iso_a/v").get_data(as_text=True))
+
+    # ---- 19.6 学生不能访问教师视图的子路径 ----
+    subview = pkg({"plugin.py": "from flask import Flask\n"
+                                "def create_app(ctx):\n"
+                                "    app = Flask(__name__)\n"
+                                "    @app.get('/dash')\n"
+                                "    def dash():\n"
+                                "        return 'DASH'\n"
+                                "    @app.get('/dash/detail')\n"
+                                "    def detail():\n"
+                                "        return 'SECRET'\n"
+                                "    return app\n"},
+                  pid="sub_view_plugin",
+                  teacher_views=[{"key": "dash", "title": "看板", "path": "/dash", "mode": "page"}])
+    r = upload(teacher, subview, "subview.zip")
+    check("安装教师视图插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+    check("教师可访问视图子路径", teacher.get("/plug/sub_view_plugin/dash/detail").status_code == 200)
+    r = student.get("/plug/sub_view_plugin/dash/detail")
+    check("学生访问教师视图子路径被拒 403", r.status_code == 403 and "SECRET" not in r.get_data(as_text=True),
+          r.status_code)
+
+    # ---- 19.7 requirements 解析（==、extras、标准库都不能误判） ----
+    import importlib.metadata as _md
+
+    flask_ver = _md.version("Flask")
+    reqs = pkg({"plugin.py": "from flask import Flask\n"
+                            "def create_app(ctx):\n"
+                            "    return Flask(__name__)\n"},
+               pid="req_plugin",
+               requirements=[f"Flask=={flask_ver}", "flask[async]>=3.0", "tkinter"])
+    r = upload(teacher, reqs, "req.zip")
+    check("requirements 支持 == / extras / 标准库", r.status_code == 200, r.get_data(as_text=True)[:300])
+    missing = pkg({"plugin.py": "from flask import Flask\n"
+                               "def create_app(ctx):\n"
+                               "    return Flask(__name__)\n"},
+                  pid="req_missing", requirements=["definitely_not_installed_pkg_xyz>=1.0"])
+    r = upload(teacher, missing, "req_missing.zip")
+    body = r.get_data(as_text=True)
+    check("缺依赖时拒绝安装并给出安装指引",
+          r.status_code == 400 and "pip install" in body, body[:300])
+
+    # ---- 19.8 请求体上限：413 而不是静默 400 ----
+    echo = pkg({"plugin.py": "from flask import Flask, request\n"
+                             "def create_app(ctx):\n"
+                             "    app = Flask(__name__)\n"
+                             "    @app.post('/echo')\n"
+                             "    def echo():\n"
+                             "        return 'LEN:%d' % len(request.get_data())\n"
+                             "    return app\n"}, pid="echo_plugin")
+    r = upload(teacher, echo, "echo.zip")
+    check("安装 echo 插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+    r = teacher.post("/plug/echo_plugin/echo", data=b"x" * 1024,
+                     headers={"X-CSRF-Token": csrf(teacher)})
+    check("小请求体正常", r.get_data(as_text=True) == "LEN:1024", r.get_data(as_text=True)[:120])
+    r = teacher.post("/plug/echo_plugin/echo", data=b"x" * (3 * 1024 * 1024),
+                     headers={"X-CSRF-Token": csrf(teacher)})
+    check("超过 max_body_mb 返回 413", r.status_code == 413, r.status_code)
+    check("413 带 JSON 说明", "max_body_mb" in r.get_data(as_text=True), r.get_data(as_text=True)[:200])
+
+    # ---- 19.9 失败调用要计入 errors ----
+    boom = pkg({"plugin.py": "from flask import Flask\n"
+                             "def create_app(ctx):\n"
+                             "    app = Flask(__name__)\n"
+                             "    @app.get('/boom')\n"
+                             "    def boom():\n"
+                             "        raise RuntimeError('bang')\n"
+                             "    return app\n"}, pid="boom_plugin")
+    r = upload(teacher, boom, "boom.zip")
+    check("安装会抛错的插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+    for _ in range(3):
+        teacher.get("/plug/boom_plugin/boom")
+    h = get_registry().get("boom_plugin")
+    check("失败调用计入 errors", h is not None and h.errors >= 3, (h.calls, h.errors) if h else None)
+
+    # ---- 19.10 manifest 校验的边界 ----
+    r = upload(teacher, pkg({"plugin.py": "from flask import Flask\n"
+                                          "def create_app(ctx):\n"
+                                          "    return Flask(__name__)\n"},
+                            pid="bad_order",
+                            teacher_views=[{"key": "x", "title": "X", "path": "/x", "order": "abc"}]),
+               "bad_order.zip")
+    check("order 非整数被友好拒绝（400 而非 500）", r.status_code == 400, r.status_code)
+    r = upload(teacher, pkg({"plugin.py": "from flask import Flask\n"
+                                          "def create_app(ctx):\n"
+                                          "    return Flask(__name__)\n"},
+                            pid="bad_vc",
+                            student_views=[{"key": "x", "title": "X", "path": "/x",
+                                            "visible_control": "nope"}]),
+               "bad_vc.zip")
+    check("visible_control 指向不存在的管控项被拒",
+          r.status_code == 400 and "visible_control" in r.get_data(as_text=True),
+          r.get_data(as_text=True)[:300])
+    r = upload(teacher, pkg({"plugin.py": "from flask import Flask\n"
+                                          "def create_app(ctx):\n"
+                                          "    return Flask(__name__)\n"},
+                            pid="hidden_false",
+                            teacher_views=[{"key": "x", "title": "X", "path": "/x",
+                                            "hidden": "false"}]),
+               "hidden_false.zip")
+    h = get_registry().get("hidden_false")
+    check("hidden:\"false\" 解析为 False", r.status_code == 200 and h is not None
+          and h.manifest.teacher_views[0].hidden is False,
+          h.manifest.teacher_views[0].hidden if h else r.get_data(as_text=True)[:200])
+
+    # 子目录入口 sub.module:create_app
+    sub_entry = io.BytesIO()
+    with zipfile.ZipFile(sub_entry, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "id": "sub_entry", "name": "子模块入口", "version": "1.0.0",
+            "entry": "sub.mod:create_app"}))
+        zf.writestr("sub/__init__.py", "")
+        zf.writestr("sub/mod.py", "from flask import Flask\n"
+                                  "def create_app(ctx):\n"
+                                  "    app = Flask(__name__)\n"
+                                  "    @app.get('/hi')\n"
+                                  "    def hi():\n"
+                                  "        return 'HI'\n"
+                                  "    return app\n")
+    r = upload(teacher, sub_entry.getvalue(), "sub_entry.zip")
+    check("entry 支持子目录模块", r.status_code == 200, r.get_data(as_text=True)[:300])
+    check("子模块入口可访问", teacher.get("/plug/sub_entry/hi").get_data(as_text=True) == "HI")
+
+    # ---- 19.11 版本：降级保护 / 同版本重装 ----
+    v2 = pkg({"plugin.py": "from flask import Flask\n"
+                           "def create_app(ctx):\n"
+                           "    return Flask(__name__)\n"}, pid="ver_plugin", version="2.0.0")
+    r = upload(teacher, v2, "v2.zip")
+    check("安装 v2.0.0", r.status_code == 200, r.get_data(as_text=True)[:200])
+    v1 = pkg({"plugin.py": "from flask import Flask\n"
+                           "def create_app(ctx):\n"
+                           "    return Flask(__name__)\n"}, pid="ver_plugin", version="1.0.0")
+    r = upload(teacher, v1, "v1.zip")
+    check("降级默认被拒", r.status_code == 400 and "降级" in r.get_data(as_text=True),
+          r.get_data(as_text=True)[:200])
+    fd = io.BytesIO(v1)
+    r = teacher.post("/api/plugins/install",
+                     data={"file": (fd, "v1.zip"), "allow_downgrade": "1"},
+                     content_type="multipart/form-data",
+                     headers={"X-CSRF-Token": csrf(teacher)})
+    j = r.get_json() or {}
+    check("显式允许后可以降级", r.status_code == 200 and j.get("downgraded") is True, j)
+    r = teacher.post("/api/plugins/install",
+                     data={"file": (io.BytesIO(v1), "v1.zip")},
+                     content_type="multipart/form-data",
+                     headers={"X-CSRF-Token": csrf(teacher)})
+    j = r.get_json() or {}
+    check("同版本重装返回 change=same", r.status_code == 200 and j.get("change") == "same", j)
+
+    # ---- 19.12 expose_api：未声明 / 重名都要报错 ----
+    r = upload(teacher, pkg({"plugin.py": "from flask import Flask\n"
+                                          "def create_app(ctx):\n"
+                                          "    app = Flask(__name__)\n"
+                                          "    ctx.expose_api('secret_api', lambda: 1)\n"
+                                          "    return app\n"}, pid="undeclared_api"),
+               "undeclared.zip")
+    check("暴露了未声明的 API 被拒",
+          r.status_code == 400 and "manifest.apis" in r.get_data(as_text=True),
+          r.get_data(as_text=True)[:300])
+    r = upload(teacher, pkg({"plugin.py": "from flask import Flask\n"
+                                          "def create_app(ctx):\n"
+                                          "    app = Flask(__name__)\n"
+                                          "    ctx.expose_api('dup', lambda: 1)\n"
+                                          "    ctx.expose_api('dup', lambda: 2)\n"
+                                          "    return app\n"}, pid="dup_api",
+                            apis=[{"name": "dup"}]),
+               "dup.zip")
+    check("同名 API 重复暴露被拒", r.status_code == 400 and "重复" in r.get_data(as_text=True),
+          r.get_data(as_text=True)[:300])
+
+    # ---- 19.13 ctx.files / ctx.grades ----
+    fid = "regfile0001"
+    src_file = os.path.join(tmp, "regfile.txt")
+    with open(src_file, "w", encoding="utf-8") as fh:
+        fh.write("这是一份测试作文正文。")
+    with app.app_context():
+        execute("INSERT OR REPLACE INTO files (id, kind, title, orig_name, ext, fmt_key, size,"
+                " storage_path, preview_status, scope_type, bound_student_id, status, sent_at,"
+                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (fid, "file", "测试作文", "regfile.txt", ".txt", "txt", os.path.getsize(src_file),
+                 src_file, "none", "single", "2023001", "published", now_iso(), now_iso()))
+    files_plugin = pkg({"plugin.py": "from flask import Flask, jsonify\n"
+                                    "def create_app(ctx):\n"
+                                    "    app = Flask(__name__)\n"
+                                    "    @app.get('/files')\n"
+                                    "    def files():\n"
+                                    "        items = ctx.files.list(student_id='2023001')\n"
+                                    "        return jsonify({\n"
+                                    "            'titles': [i['title'] for i in items],\n"
+                                    "            'text': ctx.files.text('%s'),\n"
+                                    "            'can_view': ctx.files.can_view('%s', '2023001'),\n"
+                                    "            'url': ctx.files.preview_url('%s'),\n"
+                                    "        })\n"
+                                    "    @app.get('/grades')\n"
+                                    "    def grades():\n"
+                                    "        return jsonify({'items': ctx.grades.list(student_id='2023001')})\n"
+                                    "    return app\n" % (fid, fid, fid)},
+                        pid="files_plugin", permissions=["files.read", "grades.read"])
+    r = upload(teacher, files_plugin, "files.zip")
+    check("安装 files.read 插件", r.status_code == 200, r.get_data(as_text=True)[:300])
+    j = teacher.get("/plug/files_plugin/files").get_json() or {}
+    check("ctx.files.list 返回该生可见文件", "测试作文" in (j.get("titles") or []), j)
+    check("ctx.files.text 读到纯文本正文", "测试作文正文" in str(j.get("text")), j)
+    check("ctx.files.can_view 为真", j.get("can_view") is True, j)
+    check("ctx.files.preview_url 指向主站预览页", str(j.get("url", "")).startswith("/view/"), j)
+    check("ctx.grades.list 可调用", teacher.get("/plug/files_plugin/grades").status_code == 200)
+
+    # ---- 19.14 事件订阅 / 后台任务 / 宿主元信息 ----
+    ev = pkg({"plugin.py": "from flask import Flask, jsonify\n"
+                           "def create_app(ctx):\n"
+                           "    app = Flask(__name__)\n"
+                           "    ctx.badge(2)\n"
+                           "    ctx.db().execute('CREATE TABLE IF NOT EXISTS ev (name TEXT)')\n"
+                           "    def on_enabled(payload):\n"
+                           "        ctx.db().execute('INSERT INTO ev (name) VALUES (?)',\n"
+                           "                         (payload.get('id', ''),))\n"
+                           "    ctx.on('plugin.enabled', on_enabled)\n"
+                           "    @app.get('/events')\n"
+                           "    def events():\n"
+                           "        rows = ctx.db().execute('SELECT name FROM ev').fetchall()\n"
+                           "        return jsonify({'names': [r['name'] for r in rows]})\n"
+                           "    @app.get('/version')\n"
+                           "    def version():\n"
+                           "        return ctx.host.version\n"
+                           "    @app.get('/debug')\n"
+                           "    def debug():\n"
+                           "        return jsonify(ctx.debug())\n"
+                           "    @app.get('/job')\n"
+                           "    def job():\n"
+                           "        jid = ctx.jobs.submit(lambda: {'answer': 42}, title='测试任务')\n"
+                           "        return jsonify({'id': jid})\n"
+                           "    @app.get('/job/<jid>')\n"
+                           "    def job_status(jid):\n"
+                           "        return jsonify(ctx.jobs.status(jid) or {})\n"
+                           "    return app\n"}, pid="event_plugin",
+                  # 教师端入口：用于验证 ctx.badge 能挂到左侧导航
+                  teacher_views=[{"key": "panel", "title": "事件面板", "path": "/panel",
+                                  "mode": "page"}])
+    r = upload(teacher, ev, "event.zip")
+    check("安装事件/任务插件", r.status_code == 200, r.get_data(as_text=True)[:300])
+    teacher.post("/api/plugins/event_plugin/disable", headers={"X-CSRF-Token": csrf(teacher)})
+    teacher.post("/api/plugins/event_plugin/enable", headers={"X-CSRF-Token": csrf(teacher)})
+    import time as _time
+
+    names = []
+    for _ in range(30):
+        names = ((teacher.get("/plug/event_plugin/events").get_json() or {}).get("names")) or []
+        if names:
+            break
+        _time.sleep(0.1)
+    check("ctx.on('plugin.enabled') 收到事件", "event_plugin" in names, names)
+    check("ctx.host.version 与宿主一致",
+          teacher.get("/plug/event_plugin/version").get_data(as_text=True) == __import__("app").__version__)
+    jid = (teacher.get("/plug/event_plugin/job").get_json() or {}).get("id")
+    state = {}
+    for _ in range(30):
+        state = teacher.get(f"/plug/event_plugin/job/{jid}").get_json() or {}
+        if state.get("state") in ("done", "error"):
+            break
+        _time.sleep(0.1)
+    check("ctx.jobs.submit 后台任务可完成", state.get("state") == "done", state)
+    dbg = teacher.get("/plug/event_plugin/debug").get_json() or {}
+    check("ctx.debug() 在 debug=1 时给出快照",
+          dbg.get("enabled") is True and dbg.get("request", {}).get("path") == "/debug", dbg)
+    html = teacher.get("/teacher/").get_data(as_text=True)
+    check("ctx.badge 数字角标出现在导航", "t-nav-badge" in html, html[:0])
+    doctor = teacher.get("/api/plugins/event_plugin/doctor")
+    check("体检接口可用", doctor.status_code == 200
+          and (doctor.get_json() or {}).get("id") == "event_plugin", doctor.get_data(as_text=True)[:200])
+    check("后台任务带回结果", (state.get("result") or {}).get("answer") == 42, state)
+
+    # ---- 19.15 预检接口不安装 ----
+    probe = pkg({"plugin.py": "from flask import Flask\n"
+                              "def create_app(ctx):\n"
+                              "    return Flask(__name__)\n"}, pid="probe_plugin")
+    r = teacher.post("/api/plugins/inspect", data={"file": (io.BytesIO(probe), "probe.zip")},
+                     content_type="multipart/form-data",
+                     headers={"X-CSRF-Token": csrf(teacher)})
+    j = r.get_json() or {}
+    check("预检通过", r.status_code == 200 and j.get("ok") is True, j)
+    check("预检不会真的安装", get_registry().get("probe_plugin") is None)
+
+    # 清理本轮装的插件
+    for pid in ("cyc_plugin", "push_only", "deny_plugin", "iso_a", "iso_b", "sub_view_plugin",
+                "req_plugin", "echo_plugin", "boom_plugin", "hidden_false", "sub_entry",
+                "ver_plugin", "files_plugin", "event_plugin"):
+        teacher.post(f"/api/plugins/{pid}/uninstall",
+                     json={"purge_data": True, "confirm": pid},
+                     headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
 
     print("\n" + "=" * 56)
     print(f"通过 {len(PASS)} 项，失败 {len(FAIL)} 项")

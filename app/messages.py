@@ -87,20 +87,43 @@ def push_notice(*, source: str, source_id: str = "", source_name: str = "",
 
 # ---------------- 读取 / 已读 ----------------
 
-def plugin_messages(student_id: str, limit: int = 100, conn=None) -> list[dict]:
-    """该生收到的插件消息（新的在前）。"""
-    rows = _conn(conn).execute(
-        "SELECT * FROM messages WHERE student_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
-        (student_id, int(limit)),
-    ).fetchall()
+def plugin_messages(student_id: str, limit: int = 100, conn=None,
+                    source_id: str | None = None) -> list[dict]:
+    """该生收到的插件消息（新的在前）。
+
+    ``source_id`` 用于只看**某个插件**推的消息；不传则返回全部插件的消息。
+    """
+    if source_id:
+        rows = _conn(conn).execute(
+            "SELECT * FROM messages WHERE student_id=? AND source='plugin' AND source_id=?"
+            " ORDER BY created_at DESC, id DESC LIMIT ?",
+            (student_id, str(source_id), int(limit)),
+        ).fetchall()
+    else:
+        rows = _conn(conn).execute(
+            "SELECT * FROM messages WHERE student_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
+            (student_id, int(limit)),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
-def plugin_unread_count(student_id: str, conn=None) -> int:
-    row = _conn(conn).execute(
-        "SELECT COUNT(*) AS c FROM messages WHERE student_id=? AND read_at IS NULL",
-        (student_id,),
-    ).fetchone()
+def plugin_unread_count(student_id: str, conn=None, source_id: str | None = None) -> int:
+    """该生的未读消息数；给 ``source_id`` 时只统计该插件推的消息。
+
+    早期实现不区分来源（统计全平台），而 ``ctx.notify.list_for`` 却按本插件过滤，
+    同一个 SDK 对象两个口径 —— 插件显示"3 条未读"点进去只有 1 条。
+    """
+    if source_id:
+        row = _conn(conn).execute(
+            "SELECT COUNT(*) AS c FROM messages WHERE student_id=? AND source='plugin'"
+            " AND source_id=? AND read_at IS NULL",
+            (student_id, str(source_id)),
+        ).fetchone()
+    else:
+        row = _conn(conn).execute(
+            "SELECT COUNT(*) AS c FROM messages WHERE student_id=? AND read_at IS NULL",
+            (student_id,),
+        ).fetchone()
     return int(row["c"]) if row else 0
 
 

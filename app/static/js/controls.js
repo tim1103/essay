@@ -80,9 +80,28 @@
           html += '<input class="input input-sm" type="number" data-ctl="int" ' +
             'min="' + esc(c.min) + '" max="' + esc(c.max) + '" style="width:90px" value="' +
             esc(c.value) + '">';
+        } else if (c.type === 'textarea') {
+          html += '<textarea class="input input-sm" data-ctl="text" rows="' + esc(c.rows || 4) + '" ' +
+            'maxlength="' + esc(c.max_len || 4000) + '" style="width:100%">' +
+            esc(c.value) + '</textarea>';
+        } else if (c.type === 'select') {
+          html += '<select class="input input-sm" data-ctl="text" style="width:100%">';
+          (c.options || []).forEach(function (o) {
+            html += '<option value="' + esc(o.value) + '"' +
+              (String(o.value) === String(c.value) ? ' selected' : '') + '>' + esc(o.label) + '</option>';
+          });
+          html += '</select>';
+        } else if (c.type === 'secret') {
+          // 掩码输入：只在教师重新填写时覆盖，留空=保持原值
+          html += '<div class="toolbar" style="margin:0;gap:6px;flex-wrap:nowrap">' +
+            '<input class="input input-sm" type="password" data-ctl="text" style="flex:1 1 auto" ' +
+            'autocomplete="new-password" placeholder="' +
+            (c.is_set ? '已设置，留空表示不修改' : '未设置') + '" value="">' +
+            (c.is_set ? '<button class="btn sm" type="button" data-clear="1">清空</button>' : '') +
+            '</div>';
         } else {
-          html += '<input class="input input-sm" type="text" data-ctl="text" style="width:100%" value="' +
-            esc(c.value) + '">';
+          html += '<input class="input input-sm" type="text" data-ctl="text" maxlength="' +
+            esc(c.max_len || 2000) + '" style="width:100%" value="' + esc(c.value) + '">';
         }
         html += '</td></tr>';
       });
@@ -91,13 +110,23 @@
     box.innerHTML = html;
   }
 
-  function save(tr, value) {
+  function save(tr, value, clear) {
     var pid = tr.getAttribute('data-pid');
     var key = tr.getAttribute('data-key');
-    T.api('PUT', '/api/plugins/controls', { pid: pid, key: key, value: value })
-      .then(function () { T.toast('已保存', 'ok'); })
+    var payload = { pid: pid, key: key, value: value };
+    if (clear) payload.clear = true;
+    T.api('PUT', '/api/plugins/controls', payload)
+      .then(function () { T.toast(clear ? '已清空' : '已保存', 'ok'); })
       .catch(function (err) { T.toast(err.message, 'err'); });
   }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('[data-clear]') : null;
+    if (!btn) return;
+    var tr = btn.closest('tr');
+    if (!tr) return;
+    save(tr, '', true);
+  });
 
   document.addEventListener('change', function (e) {
     var el = e.target;
@@ -108,6 +137,8 @@
     if (!tr) return;
     var label = tr.querySelector('[data-switch-label]');
     if (label) label.textContent = el.checked ? '开启' : '关闭';
+    // 掩码输入留空 = 不修改（避免把已设置的 token 清成空串）
+    if (el.type === 'password' && !el.value) return;
     var value = ctl === 'bool' ? el.checked : (ctl === 'int' ? (parseInt(el.value, 10) || 0) : el.value);
     save(tr, value);
   });

@@ -63,3 +63,8 @@ retry = 1
 enabled = 1
 ; 插件包大小上限（MB）
 max_package_mb = 50
+; 插件请求体上限（MB）。插件的 POST 超过这个值会返回 413。
+max_body_mb = 8
+; 排障模式：改成 1 后，插件里调用 ctx.debug() 会返回请求快照（含身份、已订阅事件、最近任务）。
+; 平时保持 0。
+debug = 0

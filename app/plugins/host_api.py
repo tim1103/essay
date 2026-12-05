@@ -2,26 +2,92 @@
 
 设计原则：
 1. 插件**不 import 宿主内部模块**，只认这个 SDK —— 宿主升级不破坏插件；
-2. manifest.permissions 是声明式权限门：未声明的能力调用直接抛 PermissionError 并写审计；
+2. manifest.permissions 是**声明式权限门**：未声明的能力调用直接抛
+   ``PermissionDenied``（继承自 ``PermissionError``）并写审计；
 3. 插件的业务数据一律落自己的 SQLite（ctx.db()），主库只留插件元数据。
+
+⚠ 信任边界（务必读一遍）：权限门防的是"手滑调用"和"交代意图"，**不是沙箱**。
+插件与宿主同进程运行，拿得到 `ctx.app`（含 SECRET_KEY）、拿得到主库文件路径，
+也 import 得到宿主模块。真正的防线只有一条：**只安装可信来源的插件**。
+详见 docs/插件开发手册.md §6.0。
 """
 from __future__ import annotations
 
 import html as _html
 import json
 import logging
+import logging.handlers
 import os
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..settings_resolver import DEFAULTS
 from ..utils import now_iso
 
+# 支持的事件（emit_event 只会派发这几个）
+EVENTS = {
+    "file.uploaded": "教师确认上传后，每个新文件触发一次；payload: file_id/title/fmt_key/scope_type",
+    "file.converted": "预览转换完成（含视频转码）时触发；payload: file_id/status",
+    "grade.published": "成绩发布后触发；payload: grade_id/title/students",
+    "plugin.enabled": "插件被启用后触发；payload: id/version",
+    "plugin.disabled": "插件被停用后触发；payload: id",
+}
 
-class PermissionDenied(Exception):
-    """插件调用了 manifest 里没有声明的能力。"""
+# event -> {pid: [(handler, ctx)]}
+_EVENTS: dict[str, dict[str, list]] = {}
+_EVENT_LOCK = threading.Lock()
+_EVENT_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="plug-event")
+
+
+class PermissionDenied(PermissionError):
+    """插件调用了 manifest 里没有声明的能力。
+
+    继承 ``PermissionError``：老文档写的是 `except PermissionError`，
+    作者按文档写也能捕获到（早期版本不继承，是文档与实现不一致的根源之一）。
+    """
+
+
+# ---------------- 事件总线 ----------------
+
+def emit_event(event: str, payload: dict) -> None:
+    """派发一个平台事件到所有订阅者（异步执行，永不阻塞主流程）。"""
+    if event not in EVENTS:
+        return
+    with _EVENT_LOCK:
+        subs = list((_EVENTS.get(event) or {}).items())
+    for pid, handlers in subs:
+        for fn, ctx in list(handlers):
+            _EVENT_POOL.submit(_run_event, pid, fn, ctx, dict(payload))
+
+
+def _run_event(pid: str, fn, ctx, payload: dict) -> None:
+    try:
+        fn(payload)
+    except Exception as exc:  # 事件处理器出错只记日志，绝不影响主流程
+        try:
+            ctx.log(f"事件处理失败：{type(exc).__name__}: {exc}", level="error")
+        except Exception:
+            pass
+
+
+def clear_events() -> None:
+    """应用重建（测试 / 重启）时清空订阅，避免旧 ctx 被回调。"""
+    with _EVENT_LOCK:
+        _EVENTS.clear()
+
+
+def _subscribe(pid: str, event: str, fn, ctx) -> None:
+    with _EVENT_LOCK:
+        _EVENTS.setdefault(event, {}).setdefault(pid, []).append((fn, ctx))
+
+
+def _unsubscribe_all(pid: str) -> None:
+    with _EVENT_LOCK:
+        for handlers in _EVENTS.values():
+            handlers.pop(pid, None)
 
 
 class _Students:
@@ -33,23 +99,7 @@ class _Students:
     def list(self, class_name: str | None = None, keyword: str | None = None,
              active_only: bool = True) -> list[dict]:
         self._ctx.require("students.read")
-        sql = ("SELECT id, name, class_name, exam_no, is_active FROM students WHERE 1=1")
-        args: list = []
-        if active_only:
-            sql += " AND is_active=1"
-        if class_name:
-            sql += " AND class_name=?"
-            args.append(class_name)
-        rows = self._ctx.main_query(sql, args)
-        out = []
-        for r in rows:
-            item = dict(r)
-            if keyword:
-                kw = keyword.strip()
-                if kw not in (item["name"] or "") and kw not in (item["id"] or ""):
-                    continue
-            out.append(item)
-        return out
+        return self._ctx._students_list(class_name, keyword, active_only)
 
     def get(self, student_id: str) -> dict | None:
         self._ctx.require("students.read")
@@ -70,6 +120,165 @@ class _Students:
         self._ctx.require("students.read")
         return [r["class_name"] for r in self._ctx.main_query(
             "SELECT DISTINCT class_name FROM students WHERE class_name<>'' ORDER BY class_name")]
+
+
+class _Files:
+    """平台文件读取（需要 ``files.read``）。
+
+    有了它，插件就不必再 `ctx.main_query("SELECT * FROM files ...")` 直查主库；
+    可见性判定也复用平台同一套规则（scope + 预览开关 + 时间窗口）。
+    """
+
+    def __init__(self, ctx: "PluginContext"):
+        self._ctx = ctx
+
+    def list(self, student_id: str | None = None, class_name: str | None = None,
+             kind: str | None = None, limit: int = 50) -> list[dict]:
+        """文件清单。
+
+        - 传 ``student_id``：只返回**该生可见**的文件（与主站口径一致）；
+        - 不传：返回教师视角的全部已发布文件，可按 ``class_name`` 过滤（该生可见集合的并集）。
+        """
+        self._ctx.require("files.read")
+        limit = max(1, min(500, int(limit or 50)))
+        if student_id:
+            student = self._ctx._student_row(student_id)
+            if student is None:
+                return []
+            from ..visibility import collect_student_items
+
+            # 平台可见性函数内部用主站 get_db()，必须在主站应用上下文里跑
+            # （插件请求的 current_app 是插件自己的 Flask 应用，没有 DB_PATH）
+            with self._ctx.host_context():
+                items = collect_student_items(student)[:limit]
+            rows = [_file_dict(it["row"], extra=it) for it in items]
+            if kind:
+                rows = [r for r in rows if r["kind"] == kind]
+            return rows
+        sql = ("SELECT * FROM files WHERE status='published'"
+               " ORDER BY sent_at DESC, created_at DESC LIMIT ?")
+        rows = [_file_dict(r) for r in self._ctx.main_query(sql, (limit,))]
+        if class_name:
+            ids = {s["id"] for s in self._ctx._students_list(class_name, None, True)}
+            class_file_ids = {r["file_id"] for r in self._ctx.main_query(
+                "SELECT file_id FROM file_scope_targets WHERE target_type='class' AND target_id=?",
+                (class_name,))}
+            rows = [r for r in rows
+                    if r["bound_student_id"] in ids or r["id"] in class_file_ids
+                    or r["scope_type"] == "grade"]
+        if kind:
+            rows = [r for r in rows if r["kind"] == kind]
+        return rows[:limit]
+
+    def get(self, file_id: str, *, as_student: str | None = None) -> dict | None:
+        """单个文件元信息。``as_student`` 给出学号时会校验该生是否可见。"""
+        self._ctx.require("files.read")
+        row = self._ctx.main_query_one(
+            "SELECT * FROM files WHERE id=? AND status<>'deleted'", (file_id,))
+        if row is None:
+            return None
+        if as_student:
+            if not self.can_view(file_id, as_student):
+                return None
+        return _file_dict(row)
+
+    def text(self, file_id: str) -> str:
+        """已解析的正文（纯文本类文件 / 纯文本条目）；其它格式返回空串。"""
+        self._ctx.require("files.read")
+        row = self._ctx.main_query_one("SELECT * FROM files WHERE id=?", (file_id,))
+        if row is None:
+            return ""
+        if (row["kind"] == "note" or row["fmt_key"] == "note") and row["note_body"]:
+            return str(row["note_body"])
+        if row["fmt_key"] in ("txt", "md") and row["storage_path"] and os.path.exists(row["storage_path"]):
+            try:
+                raw = Path(row["storage_path"]).read_bytes()[:1024 * 512]
+                for enc in ("utf-8-sig", "utf-8", "gb18030"):
+                    try:
+                        return raw.decode(enc)
+                    except UnicodeDecodeError:
+                        continue
+            except OSError:
+                return ""
+        return ""
+
+    def preview_url(self, file_id: str) -> str:
+        """主站预览页地址（已带子路径前缀），插件直接拼 `<a href>` 即可。"""
+        return self._ctx.host.url_for(f"/view/{file_id}")
+
+    def can_view(self, file_id: str, student_id: str) -> bool:
+        """该生是否可见这个文件（授权层 + 可打开层，与主站完全同一套判定）。"""
+        self._ctx.require("files.read")
+        from ..visibility import get_file_for_student
+
+        student = self._ctx._student_row(student_id)
+        if student is None:
+            return False
+        with self._ctx.host_context():
+            row, item, reason = get_file_for_student(file_id, student)
+        return bool(row and item and not reason)
+
+
+class _Grades:
+    """平台成绩读取（需要 ``grades.read``）。"""
+
+    def __init__(self, ctx: "PluginContext"):
+        self._ctx = ctx
+
+    def list(self, student_id: str | None = None, class_name: str | None = None,
+             limit: int = 20) -> list[dict]:
+        self._ctx.require("grades.read")
+        limit = max(1, min(200, int(limit or 20)))
+        if student_id:
+            student = self._ctx._student_row(student_id)
+            if student is None:
+                return []
+            from ..visibility import collect_student_grades
+
+            with self._ctx.host_context():
+                grades = collect_student_grades(student)[:limit]
+            return [{
+                "id": g["id"], "title": g["title"], "sent_at": g["sent_at"],
+                "unread": g["unread"], "openable": g["openable"],
+            } for g in grades]
+        sql = ("SELECT id, title, sent_at, scope_type FROM grades WHERE status='published'"
+               " ORDER BY sent_at DESC LIMIT ?")
+        rows = [dict(r) for r in self._ctx.main_query(sql, (limit,))]
+        if class_name:
+            # 按班筛：该班出现在成绩的可见范围里（按行绑定的成绩 scope_type=multi_student，
+            # 这里用"班里有学生在该成绩的可见名单里"来判定）
+            ids = {s["id"] for s in self._ctx._students_list(class_name, None, True)}
+            out = []
+            for g in rows:
+                targets = self._ctx.main_query(
+                    "SELECT target_type, target_id FROM grade_scope_targets WHERE grade_id=?",
+                    (g["id"],))
+                if g["scope_type"] == "grade" or any(
+                        t["target_id"] in ids for t in targets if t["target_type"] == "student"):
+                    out.append(g)
+            rows = out
+        return rows
+
+    def rows(self, grade_id: int) -> list[dict]:
+        """某次成绩的数据行（表头 + 每行；只含已匹配学生的行）。"""
+        self._ctx.require("grades.read")
+        head = self._ctx.main_query_one("SELECT * FROM grades WHERE id=?", (grade_id,))
+        if head is None:
+            return []
+        try:
+            header = json.loads(head["header_json"] or "[]")
+        except (TypeError, ValueError):
+            header = []
+        out = []
+        for row in self._ctx.main_query(
+                "SELECT student_id, row_json FROM grade_rows WHERE grade_id=? AND student_id IS NOT NULL",
+                (grade_id,)):
+            try:
+                values = json.loads(row["row_json"] or "[]")
+            except (TypeError, ValueError):
+                values = []
+            out.append({"student_id": row["student_id"], "header": header, "values": values})
+        return out
 
 
 class _PluginSettings:
@@ -112,7 +321,11 @@ class _PlatformSettings:
         self._ctx = ctx
 
     def effective(self, student_id: str | None = None) -> dict:
-        """返回全局管控的生效值（当前只保留全局设置）。"""
+        """返回全局管控的生效值。
+
+        注意：当前平台只维护全局层级，``student_id`` 参数**被忽略**（保留形参是
+        为了将来支持按班级/按人覆盖，避免届时改签名破坏插件）。
+        """
         self._ctx.require("settings.read")
         values = dict(DEFAULTS)
         rows = self._ctx.main_query(
@@ -149,7 +362,7 @@ class _PlatformSettings:
             "INSERT INTO settings (scope_type, scope_id, key, value) VALUES ('global','',?,?)"
             " ON CONFLICT(scope_type, scope_id, key) DO UPDATE SET value=excluded.value",
             (key, json.dumps(value, ensure_ascii=False)))
-        self._ctx.audit("platform_settings_update", f"{key}={value}")
+        self._ctx._audit_raw("platform_settings_update", f"{key}={value}")
 
 
 class _Platform:
@@ -163,7 +376,13 @@ class _Notifications:
 
     消息本体落在宿主主库（投递记录），插件的业务数据仍然只在插件自己的库里；
     这样消息中心才能把「插件消息 / 新文件 / 新成绩」聚成一页统一展示与计数。
+
+    权限：只认 ``notify.push``。早期实现内部调用 ``ctx.students.list()``，
+    导致"只声明了 notify.push 的插件推消息必炸"，现在改成私有查询，
+    不再借用 ``students.read``。
     """
+
+    ALLOWED_LINK_PREFIX = ("/view/",)
 
     def __init__(self, ctx: "PluginContext"):
         self._ctx = ctx
@@ -178,11 +397,12 @@ class _Notifications:
         - ``students``：学号列表（可迭代）
         - ``class_name``：推给某个班的全体学生
         - ``all_students``：推给全部在读学生
-        - ``link``：点击消息跳转的**站内**地址（必须以 / 开头），如 ``/plug/<pid>/xxx``
+        - ``link``：点击消息跳转的**站内**地址，只允许本插件自己的页面
+          （``/plug/<自己的 id>/…``）或平台预览页（``/view/…``）
         - ``level``：``info``（默认）/ ``warn`` / ``urgent``
         """
         self._ctx.require("notify.push")
-        from ..messages import push_notice
+        from ..messages import normalize_link, push_notice
 
         if not str(title or "").strip():
             raise ValueError("推送消息必须有标题")
@@ -191,17 +411,19 @@ class _Notifications:
         if students:
             targets.extend(str(s).strip() for s in students if str(s).strip())
         if class_name:
-            targets.extend(s["id"] for s in self._ctx.students.list(class_name=class_name))
+            targets.extend(s["id"] for s in self._ctx._students_list(class_name, None, True))
         if all_students:
-            targets.extend(s["id"] for s in self._ctx.students.list())
+            targets.extend(s["id"] for s in self._ctx._students_list(None, None, True))
         if not targets:
             raise ValueError("没有指定收件人（students / class_name / all_students 至少给一个）")
 
-        # 收件人必须在册且启用，否则消息发不到人手上
-        known = {s["id"] for s in self._ctx.students.list(active_only=False)}
+        # 收件人必须在册（停用学生也允许收到，与平台消息一致），不在名单的丢弃
+        known = {s["id"] for s in self._ctx._students_list(None, None, False)}
         targets = [t for t in dict.fromkeys(targets) if t in known]
         if not targets:
             raise ValueError("收件人都不在学生名单里")
+
+        link = self._check_link(link)
 
         push_id = push_notice(
             source="plugin",
@@ -214,16 +436,30 @@ class _Notifications:
             student_ids=targets,
             conn=self._ctx.main_conn(),
         )
-        self._ctx.audit("notify_push", f"推送给 {len(targets)} 名学生：{str(title)[:60]}")
+        self._ctx._audit_raw("notify_push", f"推送给 {len(targets)} 名学生：{str(title)[:60]}")
         self._ctx.log(f"推送消息 {push_id} → {len(targets)} 名学生")
         return len(targets)
 
+    def _check_link(self, link: str) -> str:
+        """只允许「自己的页面」或「平台预览页」，防止把学生带去教师端页面。"""
+        from ..messages import normalize_link
+
+        link = normalize_link(link)
+        if not link:
+            return ""
+        allowed = (f"/plug/{self._ctx.id}/",) + self.ALLOWED_LINK_PREFIX
+        if not any(link.startswith(p) for p in allowed):
+            self._ctx.log(f"推送 link 被丢弃（只允许本插件页面或 /view/ 预览页）：{link}", level="warn")
+            return ""
+        return link
+
     def unread_count(self, student_id: str) -> int:
-        """某个学生当前未读的插件消息数（只读统计，不推送）。"""
+        """某个学生**本插件**未读消息数（与 list_for 同一口径）。"""
         self._ctx.require("notify.push")
         from ..messages import plugin_unread_count
 
-        return plugin_unread_count(student_id, conn=self._ctx.main_conn())
+        return plugin_unread_count(student_id, conn=self._ctx.main_conn(),
+                                   source_id=self._ctx.id)
 
     def list_for(self, student_id: str, limit: int = 20) -> list[dict]:
         """某个学生收到的本插件消息（插件自己的「已投递」视角）。
@@ -233,7 +469,8 @@ class _Notifications:
         self._ctx.require("notify.push")
         from ..messages import plugin_messages
 
-        rows = plugin_messages(student_id, limit=limit, conn=self._ctx.main_conn())
+        rows = plugin_messages(student_id, limit=max(1, min(200, int(limit or 20))),
+                               conn=self._ctx.main_conn(), source_id=self._ctx.id)
         return [
             {
                 "id": r["id"], "title": r["title"], "body": r["body"],
@@ -241,7 +478,6 @@ class _Notifications:
                 "created_at": r["created_at"], "read": bool(r["read_at"]),
             }
             for r in rows
-            if r["source_id"] == self._ctx.id
         ]
 
 
@@ -270,7 +506,7 @@ class _AI:
 
         data_dir = self._ctx.app.config.get("DATA_DIR", "")
         cfg = ai_mod.get_config(data_dir, conn=self._ctx.main_conn())
-        self._ctx.audit("ai_config_read", f"取用 AI 凭据：{cfg.get('api_base', '')}")
+        self._ctx._audit_raw("ai_config_read", f"取用 AI 凭据：{cfg.get('api_base', '')}")
         return {
             "api_base": cfg["api_base"],
             "api_key": cfg["api_key"],
@@ -286,6 +522,163 @@ class _AI:
 
         data_dir = self._ctx.app.config.get("DATA_DIR", "")
         return ai_mod.is_ready(data_dir, conn=self._ctx.main_conn())
+
+
+class _HostInfo:
+    """宿主元信息（插件做兼容分支、拼绝对路径时用）。"""
+
+    def __init__(self, ctx: "PluginContext"):
+        self._ctx = ctx
+
+    @property
+    def version(self) -> str:
+        """宿主版本号，如 ``1.8.0``（插件可据此写"需要 v1.9+"的提示）。"""
+        from .. import __version__
+
+        return __version__
+
+    @property
+    def base_path(self) -> str:
+        """子路径部署的前缀（如 ``/battle``），根路径部署为空串。"""
+        return self._ctx.app.config.get("BASE_PATH") or ""
+
+    def url_for(self, path: str) -> str:
+        """把站内路径补成带部署前缀的绝对路径。
+
+        ``ctx.host.url_for("/view/abc")`` → ``/battle/view/abc``；
+        ``ctx.host.url_for("api/x")`` 是**插件自己的**接口 → ``/battle/plug/<pid>/api/x``。
+        """
+        p = str(path or "")
+        if not p.startswith("/"):
+            p = f"/plug/{self._ctx.id}/" + p.lstrip("/")
+        return self.base_path + p
+
+
+class _Job:
+    __slots__ = ("id", "title", "state", "submitted_at", "started_at", "finished_at",
+                 "result", "error", "progress", "future")
+
+    def __init__(self, job_id: str, title: str):
+        self.id = job_id
+        self.title = title
+        self.state = "queued"
+        self.submitted_at = time.time()
+        self.started_at = None
+        self.finished_at = None
+        self.result = None
+        self.error = ""
+        self.progress = 0.0
+        self.future = None
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "title": self.title, "state": self.state,
+            "progress": round(float(self.progress or 0), 3),
+            "result": self.result, "error": self.error,
+            "submitted_at": self.submitted_at,
+            "started_at": self.started_at, "finished_at": self.finished_at,
+        }
+
+
+class _Jobs:
+    """后台任务：把耗时活儿挪出请求线程。
+
+    为什么需要：一次 30 秒的 AI 调用会占死 1 个 waitress 线程；16 个学生同时点，
+    整站就没线程可用了。把活丢到插件自己的小线程池，请求立刻返回，前端拿 job_id 轮询。
+
+    限制（诚实说明）：同进程线程**无法被强制终止**，``timeout`` 只用于状态标记，
+    不会 kill 正在跑的函数；插件自己要在循环里检查 ``ctx.jobs.progress()`` 的返回值
+    或自行设超时。
+    """
+
+    MAX_WORKERS = 2
+    MAX_PENDING = 50
+
+    def __init__(self, ctx: "PluginContext"):
+        self._ctx = ctx
+        self._lock = threading.Lock()
+        self._jobs: dict[str, _Job] = {}
+        self._seq = 0
+        self._local = threading.local()
+        self._pool: ThreadPoolExecutor | None = None
+
+    def _executor(self) -> ThreadPoolExecutor:
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=self.MAX_WORKERS,
+                thread_name_prefix=f"plug-job-{self._ctx.id}")
+        return self._pool
+
+    def submit(self, fn, *args, title: str = "", timeout: int = 0, **kwargs) -> str:
+        """提交一个后台任务，返回 job_id（前端拿它轮询 ctx.jobs.status）。"""
+        if not callable(fn):
+            raise TypeError("ctx.jobs.submit 的第一个参数必须是可调用对象")
+        with self._lock:
+            pending = sum(1 for j in self._jobs.values() if j.state in ("queued", "running"))
+            if pending >= self.MAX_PENDING:
+                raise RuntimeError(f"后台任务过多（{pending}），请稍后再试")
+            self._seq += 1
+            job_id = f"{self._ctx.id}-{int(time.time())}-{self._seq}"
+            job = _Job(job_id, title or getattr(fn, "__name__", "job"))
+            self._jobs[job_id] = job
+            # 只保留最近 200 条，避免长跑进程内存无限增长
+            if len(self._jobs) > 200:
+                for old in sorted(self._jobs.values(), key=lambda j: j.submitted_at)[:50]:
+                    if old.state in ("done", "error", "timeout"):
+                        self._jobs.pop(old.id, None)
+        job.future = self._executor().submit(self._run, job, fn, args, kwargs)
+        return job_id
+
+    def _run(self, job: _Job, fn, args, kwargs) -> None:
+        job.state = "running"
+        job.started_at = time.time()
+        self._local.job_id = job.id
+        try:
+            job.result = fn(*args, **kwargs)
+            job.state = "done"
+            job.progress = 1.0
+        except Exception as exc:
+            job.error = f"{type(exc).__name__}: {exc}"
+            job.state = "error"
+        finally:
+            job.finished_at = time.time()
+            self._local.job_id = None
+            try:
+                # 任务线程自己的连接由本线程持有，任务结束就关掉，避免线程复用时串库
+                self._ctx.close_db()
+            except Exception:
+                pass
+
+    def status(self, job_id: str) -> dict | None:
+        job = self._jobs.get(str(job_id))
+        return job.to_dict() if job else None
+
+    def progress(self, value: float | None = None):
+        """在任务函数里调用：不传值=读取当前进度，传值=设置进度（0~1）。"""
+        job_id = getattr(self._local, "job_id", None)
+        job = self._jobs.get(job_id) if job_id else None
+        if value is not None and job is not None:
+            try:
+                job.progress = max(0.0, min(1.0, float(value)))
+            except (TypeError, ValueError):
+                pass
+        return job.progress if job else 0.0
+
+    def cancel(self, job_id: str) -> bool:
+        job = self._jobs.get(str(job_id))
+        if job is None or job.future is None:
+            return False
+        ok = job.future.cancel()   # 只有还在排队时才能取消
+        if ok:
+            job.state = "error"
+            job.error = "已取消"
+            job.finished_at = time.time()
+        return ok
+
+    def shutdown(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
 
 
 class PluginContext:
@@ -304,10 +697,14 @@ class PluginContext:
         self.permissions = set(manifest.permissions)
 
         self.students = _Students(self)
+        self.files = _Files(self)
+        self.grades = _Grades(self)
         self.settings = _PluginSettings(self)
         self.platform = _Platform(self)
         self.notify = _Notifications(self)
         self.ai = _AI(self)
+        self.host = _HostInfo(self)
+        self.jobs = _Jobs(self)
 
         self._local = threading.local()
         self._logger = _make_logger(self.dir / "logs" / "plugin.log")
@@ -317,6 +714,8 @@ class PluginContext:
         self._extra_controls: list = []
         self._extra_student_views: list = []
         self._extra_teacher_views: list = []
+        self._badge = 0
+        self._warned_legacy = False
 
     # ---------------- 身份（由主站会话注入，插件无法伪造） ----------------
 
@@ -347,11 +746,7 @@ class PluginContext:
         ident = self.identity
         if ident.get("role") != "student":
             return None
-        row = self.main_query_one(
-            "SELECT id, name, class_name, exam_no FROM students WHERE id=?",
-            (ident.get("sub"),),
-        )
-        return dict(row) if row else None
+        return self._student_row(ident.get("sub"))
 
     @property
     def teacher(self) -> dict | None:
@@ -373,13 +768,19 @@ class PluginContext:
 
     def require(self, permission: str) -> None:
         if permission not in self.permissions:
+            # 拒绝时要留痕：文档以前承诺"并写审计"，实现里却没写
+            self._audit_raw("permission_denied", f"尝试调用未声明的权限：{permission}")
             raise PermissionDenied(
                 f"插件「{self.id}」未声明权限「{permission}」，无法调用该能力"
             )
 
-    # ---------------- 主库访问 ----------------
+    # ---------------- 主库访问（高级 / 不受权限门保护） ----------------
+
     # 注意：插件的 Flask 应用有自己的 current_app，拿不到主库的 DB_PATH，
     # 所以主库操作一律走这里显式管理的连接（只读为主，写入用 busy_timeout 重试）。
+    #
+    # ⚠ main_conn / main_query / main_execute 是「应急出口」：它们**不经过权限门**，
+    # 能读到任何表。新插件请优先用 ctx.students / ctx.files / ctx.grades / ctx.notify。
     def main_conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "main_conn", None)
         if conn is None:
@@ -391,6 +792,7 @@ class PluginContext:
         return conn
 
     def main_query(self, sql: str, args=()):
+        self._warn_legacy("main_query")
         return self.main_conn().execute(sql, args).fetchall()
 
     def main_query_one(self, sql: str, args=()):
@@ -398,6 +800,14 @@ class PluginContext:
 
     def main_execute(self, sql: str, args=()):
         return self.main_conn().execute(sql, args)
+
+    def _warn_legacy(self, api: str) -> None:
+        if self._warned_legacy:
+            return
+        self._warned_legacy = True
+        self.log(
+            f"插件使用了 {api}() 直查主库（不受权限门保护，主库结构变化可能破坏插件）；"
+            "建议改用 ctx.students / ctx.files / ctx.grades / ctx.notify", level="warn")
 
     # ---------------- 插件自己的数据库 ----------------
 
@@ -442,7 +852,12 @@ class PluginContext:
         )
 
     def audit(self, action: str, detail: str = "") -> None:
-        """写平台审计日志（动作码带 plugin:<id>: 前缀，便于筛选）。"""
+        """写平台审计日志（动作码带 plugin:<id>: 前缀，便于筛选）。需 ``audit.write``。"""
+        self.require("audit.write")
+        self._audit_raw(action, detail)
+
+    def _audit_raw(self, action: str, detail: str = "") -> None:
+        """SDK 自己的留痕（权限拒绝、推送、取 KEY），不受权限门限制。"""
         ident = self.identity
         actor = ident.get("sub") or ("teacher" if ident.get("role") == "teacher" else "plugin")
         try:
@@ -454,18 +869,33 @@ class PluginContext:
         except Exception:
             pass
 
+    # ---------------- 事件订阅 ----------------
+
+    def on(self, event: str, handler) -> None:
+        """订阅平台事件：``ctx.on("file.uploaded", fn)``。
+
+        处理器在**后台线程**执行（不阻塞上传/转换等主流程），异常只写插件日志。
+        ``payload`` 是一个 dict，字段见手册 §6.12。支持的事件列表见
+        ``app.plugins.host_api.EVENTS``。
+        """
+        if event not in EVENTS:
+            raise ValueError(f"未知事件：{event}；可用事件：{'、'.join(sorted(EVENTS))}")
+        if not callable(handler):
+            raise TypeError("事件处理器必须是可调用对象")
+        _subscribe(self.id, event, handler, self)
+
     # ---------------- 对外暴露 API / 注册 UI 声明 ----------------
 
     def expose_api(self, name: str, fn) -> None:
-        """把一个函数暴露为插件 API，供其它插件调用。
-
-        注意：加载期（create_app 内）调用时，注册表里往往还没有本插件的 handle；
-        热升级时注册表里又还留着**即将被替换的旧 handle**。两种情况都会让
-        "直接写 handle.apis" 落空或写错对象，所以统一先记到 ctx 自己的待搬运表，
-        由 loader 在装载完成后搬到**新 handle** 上。
-        """
+        """把一个函数暴露为插件 API，供其它插件调用（必须在 manifest.apis 里声明）。"""
         if not callable(fn):
             raise TypeError("expose_api 的第二个参数必须是可调用对象")
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("expose_api 的 API 名不能为空")
+        if name in self._pending_apis:
+            # 以前是静默后者覆盖前者，作者完全不知道自己的 API 被顶掉了
+            raise ValueError(f"API「{name}」重复暴露（同一插件内 API 名必须唯一）")
         self._pending_apis[name] = fn
         handle = self.registry.get(self.id)
         if handle is not None:
@@ -475,9 +905,53 @@ class PluginContext:
         """加载期注册的 API（loader 装载完成后搬运到新 handle）。"""
         return self._pending_apis
 
+    def badge(self, count: int) -> None:
+        """给自己在教师端左导航的入口挂一个数字角标（0 = 不显示）。"""
+        try:
+            self._badge = max(0, int(count))
+        except (TypeError, ValueError):
+            return
+        handle = self.registry.get(self.id)
+        if handle is not None:
+            handle.badge = self._badge
+
+    def pending_badge(self) -> int:
+        return self._badge
+
+    def debug(self) -> dict:
+        """排障快照（仅当 config 里 ``[plugin] debug=1`` 时返回细节）。"""
+        enabled = bool(self.app.config.get("PLUGIN_DEBUG"))
+        info = {
+            "enabled": enabled,
+            "plugin": {"id": self.id, "name": self.name, "version": self.version},
+            "host_version": self.host.version,
+            "permissions": sorted(self.permissions),
+        }
+        if not enabled:
+            info["hint"] = "在 config.ini 的 [plugin] 段加上 debug = 1 并重启，可看到请求快照"
+            return info
+        env = self._environ
+        info.update({
+            "request": {
+                "method": env.get("REQUEST_METHOD"),
+                "path": env.get("PATH_INFO"),
+                "script_name": env.get("SCRIPT_NAME"),
+                "remote_addr": env.get("REMOTE_ADDR"),
+            },
+            "identity": self.identity,
+            "events": [e for e in EVENTS if e in _EVENTS and self.id in (_EVENTS[e] or {})],
+            "jobs": [j.to_dict() for j in self.jobs._jobs.values()][-10:],
+        })
+        return info
+
     def register_control(self, key: str, label: str, desc: str = "",
-                        type: str = "bool", default=True) -> None:
-        """运行时追加一个管控项（也可写在 manifest 的 controls 里）。"""
+                         type: str = "bool", default=True) -> None:
+        """运行时追加一个管控项。
+
+        注意：``create_app()`` 每次加载都会执行，所以这里注册的项在重启后依然存在；
+        但**写在请求处理里的** register_control 只对该进程有效，重启即丢（值会成孤儿）。
+        能写进 manifest 的就写 manifest。
+        """
         from .manifest import ControlSpec
         if any(c.key == key for c in self.manifest.controls):
             return
@@ -522,16 +996,77 @@ class PluginContext:
     def monotonic(self) -> float:
         return time.monotonic()
 
+    # ---------------- 内部助手（SDK 自用，不写进文档） ----------------
+
+    def host_context(self):
+        """进入**主站**应用上下文。
+
+        平台的部分函数（visibility / settings_resolver）走主站的 `get_db()`，
+        依赖 `current_app.config["DB_PATH"]`。插件请求里 current_app 是插件自己的
+        Flask 应用，直接调用会 KeyError: 'DB_PATH'，所以 SDK 内部统一包一层。
+        """
+        return self.app.app_context()
+
+    def _students_list(self, class_name=None, keyword=None, active_only=True) -> list[dict]:
+        sql = "SELECT id, name, class_name, exam_no, is_active FROM students WHERE 1=1"
+        args: list = []
+        if active_only:
+            sql += " AND is_active=1"
+        if class_name:
+            sql += " AND class_name=?"
+            args.append(class_name)
+        rows = self.main_query(sql, args)
+        out = []
+        for r in rows:
+            item = dict(r)
+            if keyword:
+                kw = keyword.strip()
+                if kw not in (item["name"] or "") and kw not in (item["id"] or ""):
+                    continue
+            out.append(item)
+        return out
+
+    def _student_row(self, student_id: str | None) -> dict | None:
+        if not student_id:
+            return None
+        row = self.main_query_one("SELECT * FROM students WHERE id=?", (student_id,))
+        return dict(row) if row else None
+
+
+def _file_dict(row, extra: dict | None = None) -> dict:
+    """把 files 表行转成插件可用的字典（不含 storage_path 这类绝对路径）。"""
+    data = {
+        "id": row["id"],
+        "kind": row["kind"],
+        "title": row["title"],
+        "fmt_key": row["fmt_key"],
+        "ext": row["ext"],
+        "size": row["size"],
+        "sent_at": row["sent_at"],
+        "preview_status": row["preview_status"],
+        "bound_student_id": row["bound_student_id"],
+        "scope_type": row["scope_type"],
+        "folder_id": row["folder_id"],
+    }
+    if extra is not None:
+        data.update({
+            "openable": bool(extra.get("openable")),
+            "reason": extra.get("reason") or "",
+            "unread": bool(extra.get("unread")),
+        })
+    return data
+
 
 def _make_logger(path: Path) -> logging.Logger:
-    """给每个插件一个独立的日志文件。"""
+    """给每个插件一个独立的日志文件（5MB × 3 轮转，避免无限增长）。"""
     logger = logging.getLogger(f"essay.plugin.{path.parent.parent.name}")
     logger.setLevel(logging.INFO)
     logger.propagate = False
     if not logger.handlers:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            handler = logging.FileHandler(path, encoding="utf-8")
+            handler = logging.handlers.RotatingFileHandler(
+                path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
             handler.setFormatter(logging.Formatter(
                 "%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
             logger.addHandler(handler)

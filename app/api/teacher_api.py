@@ -904,6 +904,13 @@ def api_grade_confirm(gid: int):
                    (stype, now_iso(), gid))
     # 真实可见人数 = 权限范围 ∩ 有数据行（与前端展示口径一致）
     visible = _visible_grade_students(gid, stype)
+    try:
+        from ..plugins.host_api import emit_event
+
+        emit_event("grade.published", {"grade_id": gid, "title": g["title"],
+                                       "students": student_ids})
+    except Exception:
+        pass
     audit("grade_confirm", f"{g['title']} 发布 {matched} 行，按行绑定 {len(student_ids)} 名学生，可见 {visible} 人")
     msg = f"已发布：{visible} 名学生可查看本人成绩（共 {matched} 行，未匹配行已跳过）"
     return _ok(message=msg, matched=matched, visible=visible, bound=len(student_ids))
@@ -1216,6 +1223,22 @@ def _plugin_dir_of(pid: str) -> str:
     return os.path.join(current_app.config["PLUGIN_DIR"], pid)
 
 
+def _valid_pid(pid: str) -> bool:
+    """校验插件 id。
+
+    这一层校验是 P0 级：`POST /api/plugins/..%2Funinstall` 曾能把 purge_data
+    传成 true 删掉整个 `data/` 目录（库 + 原文件 + 预览全没）。路由参数里带
+    `%2F` 时 Flask 会把它解成 `/`，所以必须显式校验格式，不能只信路由匹配。
+    """
+    from ..plugins.manifest import PLUGIN_ID_RE
+
+    return bool(PLUGIN_ID_RE.match(pid or ""))
+
+
+def _bad_pid():
+    return _err("非法的插件 id（需小写字母开头，3~32 位小写字母/数字/下划线）", 400)
+
+
 @bp.get("/plugins")
 @teacher_required
 def api_plugins_list():
@@ -1250,6 +1273,7 @@ def api_plugins_install():
     if not upload.filename.lower().endswith(".zip"):
         return _err("插件包必须是 .zip 压缩包")
 
+    allow_downgrade = str(request.form.get("allow_downgrade") or "").lower() in ("1", "true", "on", "yes")
     limit = current_app.config.get("PLUGIN_MAX_PACKAGE_BYTES") or 50 * 1024 * 1024
     tmp_dir = ensure_dir(current_app.config["TMP_DIR"])
     token = new_id()[:12]
@@ -1268,19 +1292,81 @@ def api_plugins_install():
                 digest.update(chunk)
                 out.write(chunk)
         try:
-            result = install(current_app, _plugin_registry(), Path(tmp_path), upload.filename)
+            result = install(current_app, _plugin_registry(), Path(tmp_path),
+                             upload.filename, allow_downgrade=allow_downgrade)
         except PluginError as exc:
             audit("plugin_install", f"失败：{exc}")
             return _err(str(exc), 400)
         manifest = result["manifest"]
         save_to_db(current_app, manifest["id"], manifest, digest.hexdigest(), "enabled")
-        audit("plugin_upgrade" if result.get("upgraded") else "plugin_install",
-              f"{manifest['id']} v{manifest['version']}")
+        action = {"new": "plugin_upgrade", "downgrade": "plugin_downgrade",
+                  "same": "plugin_reinstall"}.get(result.get("change"), "plugin_install")
+        audit(action, f"{manifest['id']} v{manifest['version']}")
         return _ok(manifest=manifest, version=manifest.get("version", ""),
                    warnings=result.get("warnings", []),
                    upgraded=result.get("upgraded", False),
+                   change=result.get("change", ""),
+                   downgraded=result.get("downgraded", False),
                    previous_version=result.get("previous_version"))
     finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+@bp.post("/plugins/inspect")
+@teacher_required
+def api_plugins_inspect():
+    """只解包校验，不安装、不落盘：作者上传前的自检。
+
+    上传 → 400 → 猜哪里错 的循环太慢；这个接口一次把 manifest、依赖、
+    入口文件、静态资源都查一遍。
+    """
+    import shutil
+    import tempfile
+
+    from ..plugins.loader import (PluginError, _check_requirements, _extract_zip,
+                                  _find_package_root)
+    from ..plugins.manifest import ManifestError, load_manifest_file
+
+    upload = request.files.get("file")
+    if upload is None or not (upload.filename or "").strip():
+        return _err("请选择插件包（.zip）")
+    limit = current_app.config.get("PLUGIN_MAX_PACKAGE_BYTES") or 50 * 1024 * 1024
+    tmp_dir = ensure_dir(current_app.config["TMP_DIR"])
+    token = new_id()[:12]
+    tmp_path = os.path.join(tmp_dir, f"inspect_{token}.zip")
+    work = tempfile.mkdtemp(prefix="plug_inspect_", dir=tmp_dir)
+    try:
+        size = 0
+        with open(tmp_path, "wb") as out:
+            while True:
+                chunk = upload.stream.read(1024 * 512)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    return _err(f"插件包超过上限（{limit // 1024 // 1024}MB）")
+                out.write(chunk)
+        try:
+            warnings = _extract_zip(Path(tmp_path), Path(work), limit_bytes=limit)
+            code_dir = _find_package_root(Path(work))
+            manifest = load_manifest_file(code_dir)
+        except (PluginError, ManifestError) as exc:
+            return _ok(ok=False, problems=[str(exc)], warnings=[])
+        problems = list(_check_requirements(manifest))
+        module_file = code_dir / (manifest.module_name.replace(".", "/") + ".py")
+        if not module_file.is_file():
+            problems.append(f"入口模块不存在：{manifest.module_name}.py")
+        for view in manifest.teacher_views + manifest.student_views:
+            if (view.path or "/") == "/":
+                warnings.append(f"视图「{view.key}」的 path 是根路径，插件需要有对应的 / 路由")
+        return _ok(ok=not problems, problems=problems, warnings=warnings,
+                   manifest=manifest.to_dict(),
+                   entries=sum(1 for _ in code_dir.rglob("*") if _.is_file()))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
         try:
             os.remove(tmp_path)
         except OSError:
@@ -1290,22 +1376,36 @@ def api_plugins_install():
 @bp.post("/plugins/<pid>/enable")
 @teacher_required
 def api_plugin_enable(pid: str):
+    if not _valid_pid(pid):
+        return _bad_pid()
     from ..plugins.loader import PluginError, save_to_db, set_enabled
 
     try:
         result = set_enabled(current_app, _plugin_registry(), pid, True)
     except PluginError as exc:
+        # 加载失败的插件要能把真实原因落库，老师才知道"为什么启用不了"
+        save_to_db(current_app, pid, {}, "", "error", str(exc))
         return _err(str(exc), 400)
+    # 用真实 manifest 回写：以前这里导入了 save_to_db 却没调用，
+    # 结果 status 一直是 disabled —— 重启后插件直接消失。
+    save_to_db(current_app, pid, result.get("manifest") or {}, "", "enabled")
     audit("plugin_enable", pid)
-    return _ok(**result)
+    return _ok(enabled=True, version=result.get("version"))
 
 
 @bp.post("/plugins/<pid>/disable")
 @teacher_required
 def api_plugin_disable(pid: str):
-    from ..plugins.loader import set_enabled, save_to_db
+    if not _valid_pid(pid):
+        return _bad_pid()
+    from ..plugins.loader import PluginError, set_enabled, save_to_db
 
-    result = set_enabled(current_app, _plugin_registry(), pid, False)
+    try:
+        result = set_enabled(current_app, _plugin_registry(), pid, False)
+    except PluginError as exc:
+        return _err(str(exc), 400)
+    # manifest 传空：save_to_db 用 COALESCE 保留已有的 name/version/manifest_json，
+    # 不会再出现"停用后插件被改名成 id、版本变 —"。
     save_to_db(current_app, pid, {}, "", "disabled")
     audit("plugin_disable", pid)
     return _ok(**result)
@@ -1314,6 +1414,8 @@ def api_plugin_disable(pid: str):
 @bp.post("/plugins/<pid>/rollback")
 @teacher_required
 def api_plugin_rollback(pid: str):
+    if not _valid_pid(pid):
+        return _bad_pid()
     from ..plugins.loader import PluginError, rollback, save_to_db
 
     version = str((_body().get("version") or "").strip())
@@ -1323,18 +1425,28 @@ def api_plugin_rollback(pid: str):
         result = rollback(current_app, _plugin_registry(), pid, version)
     except PluginError as exc:
         return _err(str(exc), 400)
-    save_to_db(current_app, pid, result["manifest"], "", "enabled")
+    save_to_db(current_app, pid, result.get("manifest") or {}, "", "enabled")
     audit("plugin_rollback", f"{pid} → {version}")
-    return _ok(version=version)
+    return _ok(version=version, manifest=result.get("manifest"))
 
 
 @bp.post("/plugins/<pid>/uninstall")
 @teacher_required
 def api_plugin_uninstall(pid: str):
-    from ..plugins.loader import uninstall
+    if not _valid_pid(pid):
+        return _bad_pid()
+    from ..plugins.loader import PluginError, uninstall
 
-    purge = bool(_body().get("purge_data"))
-    result = uninstall(current_app, _plugin_registry(), pid, purge_data=purge)
+    body = _body()
+    purge = bool(body.get("purge_data"))
+    # 二次确认：必须把插件 id 原样打一遍（前端会要求输入），避免误点
+    confirm = str(body.get("confirm") or "").strip()
+    if confirm != pid:
+        return _err(f"请输入插件 id「{pid}」以确认卸载", 400)
+    try:
+        result = uninstall(current_app, _plugin_registry(), pid, purge_data=purge)
+    except PluginError as exc:
+        return _err(str(exc), 400)
     execute("DELETE FROM plugins WHERE id=?", (pid,))
     audit("plugin_uninstall", f"{pid}（{'连同数据' if purge else '保留数据'}）")
     return _ok(**result)
@@ -1344,12 +1456,81 @@ def api_plugin_uninstall(pid: str):
 @teacher_required
 def api_plugin_log(pid: str):
     """查看插件日志尾部。"""
+    if not _valid_pid(pid):
+        return _bad_pid()
     path = os.path.join(_plugin_dir_of(pid), "logs", "plugin.log")
     if not os.path.isfile(path):
         return jsonify({"lines": []})
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         lines = fh.readlines()[-200:]
     return jsonify({"lines": [ln.rstrip("\n") for ln in lines]})
+
+
+@bp.delete("/plugins/<pid>/log")
+@teacher_required
+def api_plugin_log_clear(pid: str):
+    """清空插件日志（日志会轮转到 .1/.2/.3，清空是"全部清掉"）。"""
+    if not _valid_pid(pid):
+        return _bad_pid()
+    base = os.path.join(_plugin_dir_of(pid), "logs")
+    removed = 0
+    if os.path.isdir(base):
+        for name in os.listdir(base):
+            if name.startswith("plugin.log"):
+                try:
+                    os.remove(os.path.join(base, name))
+                    removed += 1
+                except OSError:
+                    pass
+    audit("plugin_log_clear", pid)
+    return _ok(removed=removed)
+
+
+@bp.get("/plugins/<pid>/doctor")
+@teacher_required
+def api_plugin_doctor(pid: str):
+    """插件体检：依赖、路由、数据库、权限、最近日志，一次看全。"""
+    if not _valid_pid(pid):
+        return _bad_pid()
+    from ..plugins.loader import (PluginError, _check_requirements, current_version,
+                                  list_versions, plugin_status)
+    from ..plugins.manifest import ManifestError, load_manifest_file
+
+    registry = _plugin_registry()
+    status = plugin_status(current_app, registry, pid)
+    if not status.get("installed"):
+        return _err("插件未安装", 404)
+    version = status.get("loaded_version") or current_version(current_app, pid)
+    report = {"id": pid, "version": version, "enabled": status.get("enabled"),
+              "versions": list_versions(current_app, pid), "problems": []}
+    code_dir = Path(_plugin_dir_of(pid)) / "versions" / str(version or "")
+    manifest = None
+    try:
+        manifest = load_manifest_file(code_dir)
+    except ManifestError as exc:
+        report["problems"].append(f"manifest 读取失败：{exc}")
+    if manifest is not None:
+        report["problems"].extend(_check_requirements(manifest))
+        report["permissions"] = list(manifest.permissions)
+        report["declared_apis"] = [a.name for a in manifest.apis]
+    handle = registry.get(pid)
+    if handle is not None:
+        report["routes"] = sorted(
+            {str(r.rule) for r in handle.app.url_map.iter_rules() if r.endpoint != "static"})
+        report["exposed_apis"] = sorted(handle.apis.keys())
+        report["calls"] = handle.calls
+        report["errors"] = handle.errors
+        report["avg_ms"] = handle.to_dict().get("avg_ms")
+        missing = sorted(set(report.get("declared_apis") or []) - set(handle.apis.keys()))
+        if missing:
+            report["problems"].append("声明了但未实现（可能按条件注册）：" + "、".join(missing))
+        db_file = Path(_plugin_dir_of(pid)) / "data" / "plugin.db"
+        report["db_bytes"] = db_file.stat().st_size if db_file.is_file() else 0
+    log_path = Path(_plugin_dir_of(pid)) / "logs" / "plugin.log"
+    if log_path.is_file():
+        with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+            report["log_tail"] = [ln.rstrip("\n") for ln in fh.readlines()[-20:]]
+    return jsonify(report)
 
 
 @bp.get("/plugins/messages")
@@ -1366,6 +1547,10 @@ def api_plugin_messages():
 
 # ---- 插件管控项（教师端「功能管控」页用） ----
 
+def _mask_secret(value) -> str:
+    return "••••••" if str(value or "") else ""
+
+
 @bp.get("/plugins/controls")
 @teacher_required
 def api_plugin_controls():
@@ -1377,11 +1562,15 @@ def api_plugin_controls():
             value = handle.ctx.settings.get(ctrl.key, ctrl.default)
         except Exception:
             value = ctrl.default
+        is_set = value not in (None, "")
         out.append({
             "pid": handle.pid, "plugin": handle.name,
             "key": ctrl.key, "label": ctrl.label, "desc": ctrl.desc,
-            "type": ctrl.type, "default": ctrl.default, "value": value,
+            "type": ctrl.type, "default": _mask_secret(ctrl.default) if ctrl.type == "secret" else ctrl.default,
+            "value": _mask_secret(value) if ctrl.type == "secret" else value,
+            "is_set": is_set,
             "min": ctrl.min, "max": ctrl.max,
+            "rows": ctrl.rows, "max_len": ctrl.max_len, "options": ctrl.options,
         })
     return jsonify({"controls": out})
 
@@ -1395,6 +1584,8 @@ def api_plugin_controls_set():
     key = str(body.get("key") or "").strip()
     if not pid or not key:
         return _err("缺少 pid 或 key")
+    if not _valid_pid(pid):
+        return _bad_pid()
     handle = _plugin_registry().get(pid)
     if handle is None:
         return _err("插件未安装或已停用", 404)
@@ -1402,6 +1593,10 @@ def api_plugin_controls_set():
     if ctrl is None:
         return _err("该插件没有这个管控项", 404)
     value = body.get("value")
+    if body.get("clear"):
+        handle.ctx.settings.set(key, "")
+        audit("settings_update", f"plugin:{pid}:{key}=<已清空>")
+        return _ok(pid=pid, key=key, value="")
     if ctrl.type == "bool":
         value = bool(value)
     elif ctrl.type == "int":
@@ -1409,11 +1604,22 @@ def api_plugin_controls_set():
             value = max(ctrl.min, min(ctrl.max, int(value)))
         except (TypeError, ValueError):
             return _err("取值必须是整数")
-    else:
-        value = str(value)[:2000]
+    elif ctrl.type == "select":
+        value = str(value)
+        if value not in {o["value"] for o in ctrl.options}:
+            return _err("取值不在可选范围内")
+    elif ctrl.type == "secret":
+        value = str(value or "")
+        if not value:
+            return _ok(pid=pid, key=key, value="", unchanged=True)
+        value = value[:ctrl.max_len]
+    else:  # text / textarea
+        value = str(value)[:ctrl.max_len]
     handle.ctx.settings.set(key, value)
-    audit("settings_update", f"plugin:{pid}:{key}={value}")
-    return _ok(pid=pid, key=key, value=value)
+    shown = "<已设置>" if ctrl.type == "secret" else value
+    audit("settings_update", f"plugin:{pid}:{key}={shown}")
+    return _ok(pid=pid, key=key,
+               value=_mask_secret(value) if ctrl.type == "secret" else value)
 
 
 # ======================= AI 服务配置 =======================
