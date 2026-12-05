@@ -1,0 +1,39 @@
+{
+  "id": "hello_plugin",
+  "name": "示例插件",
+  "version": "1.0.0",
+  "author": "你的名字",
+  "description": "最小可运行插件：教师端看统计，学生端记笔记。",
+  "entry": "plugin:create_app",
+  "permissions": ["students.read"],
+  "apis": [
+    {
+      "name": "summary",
+      "desc": "返回笔记总数与在读学生数",
+      "params": {"class_name": "可选，按班统计时传入班级名"}
+    }
+  ],
+  "teacher_views": [
+    {"key": "panel", "title": "示例插件", "path": "/panel", "mode": "inline", "order": 50}
+  ],
+  "student_views": [
+    {
+      "key": "mine",
+      "title": "我的笔记",
+      "path": "/mine",
+      "mode": "inline",
+      "order": 60,
+      "visible_control": "student_entry"
+    }
+  ],
+  "controls": [
+    {
+      "key": "student_entry",
+      "label": "学生端入口",
+      "desc": "关闭后学生端不再显示「我的笔记」，数据保留",
+      "type": "bool",
+      "default": true
+    }
+  ],
+  "requirements": []
+}

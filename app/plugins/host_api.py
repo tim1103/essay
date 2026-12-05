@@ -112,13 +112,13 @@ class _Students:
     def count(self, class_name: str | None = None) -> int:
         self._ctx.require("students.read")
         if class_name:
-            return len(self._ctx.main_query(
+            return len(self._ctx._q(
                 "SELECT id FROM students WHERE is_active=1 AND class_name=?", (class_name,)))
-        return len(self._ctx.main_query("SELECT id FROM students WHERE is_active=1"))
+        return len(self._ctx._q("SELECT id FROM students WHERE is_active=1"))
 
     def classes(self) -> list[str]:
         self._ctx.require("students.read")
-        return [r["class_name"] for r in self._ctx.main_query(
+        return [r["class_name"] for r in self._ctx._q(
             "SELECT DISTINCT class_name FROM students WHERE class_name<>'' ORDER BY class_name")]
 
 
@@ -157,10 +157,10 @@ class _Files:
             return rows
         sql = ("SELECT * FROM files WHERE status='published'"
                " ORDER BY sent_at DESC, created_at DESC LIMIT ?")
-        rows = [_file_dict(r) for r in self._ctx.main_query(sql, (limit,))]
+        rows = [_file_dict(r) for r in self._ctx._q(sql, (limit,))]
         if class_name:
             ids = {s["id"] for s in self._ctx._students_list(class_name, None, True)}
-            class_file_ids = {r["file_id"] for r in self._ctx.main_query(
+            class_file_ids = {r["file_id"] for r in self._ctx._q(
                 "SELECT file_id FROM file_scope_targets WHERE target_type='class' AND target_id=?",
                 (class_name,))}
             rows = [r for r in rows
@@ -243,14 +243,14 @@ class _Grades:
             } for g in grades]
         sql = ("SELECT id, title, sent_at, scope_type FROM grades WHERE status='published'"
                " ORDER BY sent_at DESC LIMIT ?")
-        rows = [dict(r) for r in self._ctx.main_query(sql, (limit,))]
+        rows = [dict(r) for r in self._ctx._q(sql, (limit,))]
         if class_name:
             # 按班筛：该班出现在成绩的可见范围里（按行绑定的成绩 scope_type=multi_student，
             # 这里用"班里有学生在该成绩的可见名单里"来判定）
             ids = {s["id"] for s in self._ctx._students_list(class_name, None, True)}
             out = []
             for g in rows:
-                targets = self._ctx.main_query(
+                targets = self._ctx._q(
                     "SELECT target_type, target_id FROM grade_scope_targets WHERE grade_id=?",
                     (g["id"],))
                 if g["scope_type"] == "grade" or any(
@@ -270,7 +270,7 @@ class _Grades:
         except (TypeError, ValueError):
             header = []
         out = []
-        for row in self._ctx.main_query(
+        for row in self._ctx._q(
                 "SELECT student_id, row_json FROM grade_rows WHERE grade_id=? AND student_id IS NOT NULL",
                 (grade_id,)):
             try:
@@ -328,7 +328,7 @@ class _PlatformSettings:
         """
         self._ctx.require("settings.read")
         values = dict(DEFAULTS)
-        rows = self._ctx.main_query(
+        rows = self._ctx._q(
             "SELECT key, value FROM settings WHERE scope_type='global' AND scope_id=''")
         for row in rows:
             key = row["key"]
@@ -742,11 +742,20 @@ class PluginContext:
 
     @property
     def student(self) -> dict | None:
-        """当前学生（教师身份为 None）。"""
+        """当前学生（教师身份为 None）。
+
+        返回的是 students 表的一行，但**去掉**了 ``password_hash`` 与
+        ``session_epoch``：插件没有理由拿到口令散列与会话世代，少一个泄露面。
+        """
         ident = self.identity
         if ident.get("role") != "student":
             return None
-        return self._student_row(ident.get("sub"))
+        row = self._student_row(ident.get("sub"))
+        if row is None:
+            return None
+        for key in ("password_hash", "session_epoch"):
+            row.pop(key, None)
+        return row
 
     @property
     def teacher(self) -> dict | None:
@@ -800,6 +809,14 @@ class PluginContext:
 
     def main_execute(self, sql: str, args=()):
         return self.main_conn().execute(sql, args)
+
+    def _q(self, sql: str, args=()):
+        """SDK 内部查询：与 main_query 同一条连接，但**不触发**「直查主库」告警。
+
+        那条告警是写给插件作者的：SDK 自己按设计就要读主库（学生名单、文件可见性），
+        如果它也被算作"插件直查主库"，作者会看到一条自己永远消不掉的 WARNING。
+        """
+        return self.main_conn().execute(sql, args).fetchall()
 
     def _warn_legacy(self, api: str) -> None:
         if self._warned_legacy:
@@ -1015,7 +1032,7 @@ class PluginContext:
         if class_name:
             sql += " AND class_name=?"
             args.append(class_name)
-        rows = self.main_query(sql, args)
+        rows = self._q(sql, args)
         out = []
         for r in rows:
             item = dict(r)

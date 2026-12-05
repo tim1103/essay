@@ -1,0 +1,30 @@
+{# 学生端 inline 片段：宿主把它内联进主页面，可用 .plug-card / .plug-kv 跟随平台视觉 #}
+<div class="hello-note" id="hello-note" data-csrf="{{ csrf }}"
+     data-url="{{ url_for('add_note') }}">
+
+  <div class="plug-card">
+    <h3>我的笔记</h3>
+    {% if not rows %}
+    <p style="color:var(--muted);font-size:13px;margin:0">还没有笔记，写一条试试。</p>
+    {% endif %}
+    {% for r in rows %}
+    <div class="plug-kv">
+      <span>{{ r.created_at[5:16] }}</span>
+      <span>{{ r.body }}</span>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="plug-card">
+    <h3>写一条</h3>
+    <textarea id="hello-input" rows="3" maxlength="200"
+              style="width:100%;padding:10px 12px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);font-size:14px;line-height:1.6;resize:vertical"
+              placeholder="今天学到的重点…"></textarea>
+    <div style="display:flex;align-items:center;gap:10px;margin-top:10px">
+      <button type="button" id="hello-save" class="btn-primary">保存</button>
+      <span id="hello-tip" style="color:var(--muted);font-size:12px"></span>
+    </div>
+  </div>
+
+</div>
+<script src="{{ url_for('static', filename='panel.js') }}" defer></script>

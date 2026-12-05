@@ -1,0 +1,18 @@
+{# 教师端 inline 片段：宿主已经把它放进 .plug-body（白色卡片）里，不要再套一层大卡片 #}
+<div class="hello-panel">
+  <table class="data">
+    <tbody>
+      <tr><th style="width:180px">笔记总数</th><td>{{ data.total }}</td></tr>
+      <tr><th>在读学生</th><td>{{ data.students }}</td></tr>
+      <tr>
+        <th>学生端入口</th>
+        <td>{{ '已开启' if enabled else '已关闭' }}
+          <span style="color:var(--muted);font-size:12px">（「功能管控 → 插件管控」里改）</span>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p style="color:var(--muted);font-size:13px;margin:12px 0 0">
+    数据来自插件自己的数据库；本页是片段模式，URL 仍是教师端地址。
+  </p>
+</div>
