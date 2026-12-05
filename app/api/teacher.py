@@ -28,6 +28,7 @@ NAV = [
     ("notes", "纯文本", "/teacher/notes"),
     ("announcement", "公告", "/teacher/announcement"),
     ("controls", "功能管控", "/teacher/controls"),
+    ("ai_config", "AI 服务", "/teacher/ai"),
     ("plugins", "插件", "/teacher/plugins"),
     ("recycle", "回收站", "/teacher/recycle"),
     ("sso_logs", "外部登录日志", "/teacher/sso-logs"),
@@ -474,8 +475,12 @@ def stats_page():
 @bp.get("/announcement")
 @teacher_required
 def announcement():
+    from .. import ai as ai_mod
+
     row = query_one("SELECT * FROM announcement WHERE id=1")
-    return render_template("teacher/announcement.html", active="announcement", ann=row)
+    ai_ready = ai_mod.is_ready(current_app.config["DATA_DIR"])
+    return render_template("teacher/announcement.html", active="announcement", ann=row,
+                           ai_ready=ai_ready)
 
 
 # ---------------- 功能管控 ----------------
@@ -589,6 +594,18 @@ def sso_logs():
         args.append(reason)
     sql += " ORDER BY id DESC LIMIT 300"
     return render_template("teacher/sso_logs.html", active="sso_logs", rows=query(sql, args), reason=reason)
+
+
+# ---------------- AI 服务 ----------------
+
+@bp.get("/ai")
+@teacher_required
+def ai_config():
+    """AI 服务接入页：填写 API 地址与 KEY，全局一份供功能与插件共用。"""
+    from .. import ai as ai_mod
+
+    cfg = ai_mod.get_public_config(current_app.config["DATA_DIR"])
+    return render_template("teacher/ai_config.html", active="ai_config", ai=cfg)
 
 
 # ---------------- 设置 ----------------

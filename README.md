@@ -144,6 +144,7 @@ essay_platform/
 python3 scripts/package_plugin.py wrongbook
 python3 scripts/package_plugin.py demo_plugin
 python3 scripts/package_plugin.py notify_demo
+python3 scripts/package_plugin.py ai_comment
 ```
 
 然后教师登录 →「插件」→「上传插件包」。
@@ -151,7 +152,7 @@ python3 scripts/package_plugin.py notify_demo
 | 能力 | 说明 |
 |---|---|
 | 插件形态 | 一个独立的 Flask 应用（`create_app(ctx) -> Flask`）+ 一个 `manifest.json`，打成 ZIP |
-| 宿主 API | 读取学生名单、读写自己的配置、读平台管控生效值、写审计、调用其它插件、**推送消息给用户** |
+| 宿主 API | 读取学生名单、读写自己的配置、读平台管控生效值、写审计、调用其它插件、**推送消息给用户**、**取用 AI 凭据** |
 | 插件间 API | `ctx.expose_api()` 暴露、`ctx.call_plugin()` 调用（同进程直调，带深度上限） |
 | 插件数据库 | 插件自管：`data/plugins/<id>/data/plugin.db`，**不进主库** |
 | 学生端 | 插件视图以**服务端片段注入**内联到学生端页面（**不使用 iframe**，规避平板浏览器 iframe 阉割带来的兼容问题） |
@@ -162,16 +163,18 @@ python3 scripts/package_plugin.py notify_demo
 
 开发文档见 **[`docs/插件开发手册.md`](docs/插件开发手册.md)**。
 
-**三个可直接运行的示例插件**：
+**四个可直接运行的示例插件**：
 
 | 示例 | 目录 | 演示什么 |
 |---|---|---|
 | ① 学情速览 | `plugins_samples/demo_plugin/` | 最小骨架：读学生名单、写自己的库、暴露 API、双端视图、开关控显隐 |
 | ② 错题本 | `plugins_samples/wrongbook/` | 完整业务：双向数据流、跨插件调用、bool/int/text 三种管控项、学生端 fetch 交互、平台管控叠加、CSV 导出 |
 | ③ 通知推送 | `plugins_samples/notify_demo/` | **推送消息给用户**：`ctx.notify.push()` 按学生/按班/全体推送，学生端消息中心可见 |
+| ④ AI 学情点评 | `plugins_samples/ai_comment/` | **自己与 AI 服务商交互**：`ctx.ai.config()` 取凭据，插件自行发请求，生成点评并推给学生 |
 
 装上后，教师端「错题本」面板里能看到 `调用 demo_plugin.summarize() → 成功：12 名学生 / 2 个班级`，
-那是跨插件调用的现场；「通知推送台」推一条消息后，学生端左侧「消息」入口红点会亮起来。
+那是跨插件调用的现场；「通知推送台」推一条消息后，学生端左侧「消息」入口红点会亮起来；
+「AI 点评台」生成一条点评后，学生会在消息中心看到它。
 
 ---
 
@@ -205,11 +208,45 @@ ctx.notify.push(
 
 其它辅助脚本：
 
+## 3.7 AI 服务接入（v1.7.0+）
+
+教师在**教师端「AI 服务」页**填一次 AI 服务商的 **API 地址 + KEY**，
+这份凭据全局一份，**平台功能与所有插件共用**。
+
+```python
+# 插件侧：声明 ai.use 权限后取凭据，自己与服务商交互
+cfg = ctx.ai.config()
+# {"api_base": "...", "api_key": "...", "model": "...", "timeout": 60, "enabled": True}
+```
+
+宿主只做两件事：**保管凭据**（加密落库）+ **按权限授权**。
+请求怎么发、协议怎么解析、提示词怎么写，**全部由插件自己决定** ——
+宿主不代转请求、不代管各家服务商协议，换服务商不用动平台。
+
+| 事项 | 做法 |
+|---|---|
+| KEY 存储 | 主库存密文；解密密钥独立放 `data/db/ai_keyring.key`（权限 0600），与 `secret_key` 解耦 |
+| KEY 回显 | 界面与 API 只给掩码（`sk-…7890`），不回显明文 |
+| 权限门 | 未声明 `ai.use` 的插件取不到凭据（抛 `PermissionDenied`） |
+| 审计 | 每次取用写审计（`plugin:<插件id>:ai_config_read`） |
+| 地址校验 | 只允许 `http://` / `https://`（插件会自己发请求，`file://` 一律拒绝） |
+| 总开关 | 教师关掉后，平台功能与插件都取不到凭据 |
+
+平台侧功能用同一条路：`app.ai.chat(prompt, ...)`（OpenAI 兼容 `/chat/completions`）。
+已内置一处用法：**教师端「公告」页的「AI 拟稿」**。
+
+> 威胁模型（诚实版）：这是内网单机部署下的 at-rest 保护，防的是「只拷走数据库文件」
+> 「明文 KEY 进了日志或截图」，**防不了拿到整台机器 root 的人**，不是硬件密钥箱。
+
+其它辅助脚本：
+
 ```bash
-python3 scripts/plugin_test.py       # 插件系统端到端自检（95 项）
-python3 scripts/smoke_test.py        # 主站端到端自检（167 项）
+python3 scripts/plugin_test.py       # 插件系统端到端自检（114 项）
+python3 scripts/smoke_test.py        # 主站端到端自检（192 项）
 python3 scripts/plugin_shots.py      # 插件界面截图
 python3 scripts/message_shots.py     # 消息中心截图（推送台 / 消息中心 / 一键已读）
+python3 scripts/ai_shots.py          # AI 服务截图（配置页 / 点评台 / 消息中心）
+python3 scripts/fake_ai.py 8899      # 假 AI 服务端（本地联调用，不调真实服务商）
 python3 scripts/package_plugin.py X  # 打包插件目录为可上传的 ZIP
 ```
 

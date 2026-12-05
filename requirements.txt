@@ -6,3 +6,5 @@ xlrd==2.0.2
 bcrypt==5.0.0
 markdown-it-py==4.0.0
 bleach==6.3.0
+# v1.7.0：加密存放 AI 服务的 API KEY（缺它只是 AI 功能不可用，主站其余部分照常）
+cryptography==46.0.4

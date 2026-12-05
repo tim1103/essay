@@ -25,6 +25,7 @@ PERMISSIONS = {
     "audit.write": "写平台审计日志",
     "files.read": "读取平台文件元信息",
     "notify.push": "向学生推送消息通知",
+    "ai.use": "读取平台 AI 服务地址与 KEY",
 }
 
 # 管控项类型

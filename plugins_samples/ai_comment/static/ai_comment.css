@@ -1,0 +1,19 @@
+/* AI 学情点评插件：学生端片段样式（由主站内联，无需 iframe） */
+.plug-card {
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #E2E6E6);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.plug-card h3 { margin: 0 0 8px; font-size: 14px; }
+.ac-note { font-size: 12px; color: var(--muted, #6F7783); line-height: 1.7; margin: 0 0 8px; }
+.ac-item {
+  border-left: 3px solid var(--accent, #6741D9);
+  padding: 6px 0 6px 10px;
+  margin-top: 10px;
+}
+.ac-head { display: flex; gap: 8px; align-items: center; margin-bottom: 3px; }
+.ac-time { font-size: 11px; color: var(--muted, #6F7783); font-family: var(--mono, monospace); }
+.ac-model { font-size: 11px; color: var(--muted, #6F7783); }
+.ac-text { font-size: 13px; line-height: 1.8; white-space: pre-wrap; }
