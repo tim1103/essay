@@ -54,7 +54,7 @@
       </thead>
       <tbody>
       {% for p in items %}
-        <tr data-pid="{{ p.id }}">
+        <tr data-pid="{{ p.id }}" data-tkeys="{{ p.teacher_keys }}">
           <td>
             <div class="key-name">{{ p.name }}</div>
             <div class="key-desc">{{ p.id }}{% if p.author %} · {{ p.author }}{% endif %}</div>

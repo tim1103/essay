@@ -1,0 +1,38 @@
+{% extends "teacher/base.html" %}
+{% block title %}{{ pv.title }}{% endblock %}
+{% block page_title %}{{ pv.title }}{% endblock %}
+{% block crumb %}{{ pv.plugin }} · 插件面板{% endblock %}
+
+{% block content %}
+<div class="plug-wrap">
+  <div class="plug-bar">
+    <span class="plug-badge">{{ pv.plugin }}</span>
+    <span class="plug-bar-hint">
+      {% if pv.mode == 'inline' %}插件片段，已嵌入教师端框架
+      {% else %}插件独立页面，已嵌入教师端框架{% endif %}
+    </span>
+    <span class="plug-spacer"></span>
+    <a class="btn sm" href="{{ pv.url }}" target="_blank" rel="noopener">↗ 新标签打开</a>
+  </div>
+
+  {% if pv.mode == 'inline' %}
+  {# inline：插件返回的是片段，直接内联到教师端内容区（与学生端同一套机制） #}
+  {% if not pv.fragment.ok %}
+  <div class="state-box">
+    <p>该插件页面暂时无法显示（状态码 {{ pv.fragment.status }}）</p>
+    <p class="hint">可到「插件管理」查看插件状态，或在新标签中打开排查。</p>
+  </div>
+  {% else %}
+  <div class="plug-body" id="plug-body">{{ pv.fragment.html|safe }}</div>
+  {% endif %}
+  {% else %}
+  {# page：插件返回的是完整整页（自带 CSS/JS），用同源 iframe 承载，
+     插件代码零改动即可留在教师端的导航与框架里 #}
+  <iframe class="plug-frame" id="plug-frame" src="{{ pv.url }}" title="{{ pv.title }}"></iframe>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/plugin-frame.js') }}?v={{ app_version }}"></script>
+{% endblock %}

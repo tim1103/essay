@@ -41,7 +41,45 @@ def _nav():
     # NAV 里是根路径形式的 href；子路径部署（/battle）时补上 SCRIPT_NAME，
     # 否则每次点菜单都要先吃一次 302 重定向。
     script = request.script_root or ""
-    return {"teacher_nav": [(k, label, script + href) for k, label, href in NAV]}
+    return {
+        "teacher_nav": [(k, label, script + href) for k, label, href in NAV],
+        # 插件声明的教师端入口（左侧导航里的「插件面板」分组）
+        "plugin_teacher_views": _plugin_teacher_views(),
+    }
+
+
+def _plugin_teacher_views() -> list[dict]:
+    """收集插件声明的教师端入口，供左侧导航使用。
+
+    与学生端 ``_plugin_student_views`` 同一套规则：
+    - ``visible_control`` 指定的管控项为假时，入口隐藏（管控开关存在插件自己的库里，主站只读值）；
+    - ``mode=inline`` 片段内联到教师端外壳；``mode=page`` 独立整页，用 iframe 承载，
+      这样插件不用改一行代码也能留在教师端的导航与框架里。
+    """
+    from ..plugins import get_registry
+
+    try:
+        registry = get_registry()
+    except Exception:
+        return []
+    out = []
+    for handle, view in registry.teacher_views():
+        if view.visible_control:
+            try:
+                if not handle.ctx.settings.get(view.visible_control, True):
+                    continue
+            except Exception:
+                pass
+        out.append({
+            "pid": handle.pid,
+            "plugin": handle.manifest.name,
+            "key": view.key,
+            "entry": f"plug_{handle.pid}_{view.key}",
+            "title": view.title,
+            "path": view.path if str(view.path or "/").startswith("/") else "/" + str(view.path),
+            "mode": view.mode,
+        })
+    return out
 
 
 @bp.get("/")
@@ -558,12 +596,45 @@ def plugins_page():
             "apis": ([a.name for a in handle.manifest.apis] if handle else []),
             "views": ([v.title for v in handle.manifest.teacher_views + handle.manifest.student_views]
                        if handle else []),
+            # 教师端入口（左侧导航与「打开面板」按钮都指向这里）
+            # 这里传逗号分隔的纯字符串而不是 JSON：tojson 不会转义双引号，
+            # 直接塞进 HTML 属性会把属性截断。
+            "teacher_keys": (",".join(v.key for v in handle.manifest.teacher_views)
+                             if handle else ""),
             "controls": (len(handle.manifest.controls) if handle else 0),
             "error": meta.get("error", ""),
             "installed_at": meta.get("installed_at", ""),
         })
     return render_template("teacher/plugins.html", active="plugins", items=items,
                            plugin_enabled=current_app.config.get("PLUGIN_ENABLED", True))
+
+
+# ---------------- 教师端插件页面 ----------------
+
+@bp.get("/plug/<pid>/<key>")
+@teacher_required
+def plugin_view(pid: str, key: str):
+    """教师端插件页面：统一在教师端外壳里打开。
+
+    之前各插件页面是彼此独立的整页，老师要自己记住入口在哪、点进去也不知道怎么回来。
+    现在所有插件的教师端页面都挂进左侧导航（见 base.html 的「插件面板」分组），
+    无论插件把页面写成整页（mode=page）还是片段（mode=inline），
+    打开后左侧导航、顶栏都在位，当前入口高亮。
+    """
+    entry = f"plug_{pid}_{key}"
+    pv = next((v for v in _plugin_teacher_views() if v["entry"] == entry), None)
+    if pv is None:
+        return render_template(
+            "error.html", title="插件页面不存在",
+            message="该插件未安装、已停用，或没有声明这个页面。",
+        ), 404
+
+    script = request.script_root or ""
+    pv["url"] = script + f"/plug/{pid}{pv['path']}"
+    if pv["mode"] == "inline":
+        from ..plugins.fragments import render_view
+        pv["fragment"] = render_view(pid, pv["path"])
+    return render_template("teacher/plugin_view.html", active=entry, pv=pv)
 
 
 # ---------------- 回收站 ----------------

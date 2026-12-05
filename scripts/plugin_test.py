@@ -565,6 +565,74 @@ enabled = 1
     r = upload(teacher, empty.getvalue(), "empty.zip")
     check("无 manifest 被拒", r.status_code == 400, r.get_data(as_text=True)[:200])
 
+    print("\n[18] 教师端插件页面并入左侧导航")
+    # 各插件的教师端页面以前是彼此独立的整页，老师要自己记入口在哪。
+    # 现在统一挂进教师端左侧导航的「插件面板」分组。
+    sample = Path(BASE) / "plugins_samples" / "demo_plugin"
+    r = upload(teacher, make_zip(sample, "1.0.0"), "demo_nav.zip")
+    check("安装带教师视图的插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+
+    html = teacher.get("/teacher/").get_data(as_text=True)
+    check("教师端导航出现「插件面板」分组", "插件面板" in html)
+    check("导航里有插件入口链接", "/teacher/plug/demo_plugin/main" in html)
+    html = teacher.get("/teacher/plugins").get_data(as_text=True)
+    check("插件管理页也带入口（所有教师页都有）", "/teacher/plug/demo_plugin/main" in html)
+
+    r = teacher.get("/teacher/plug/demo_plugin/main")
+    html = r.get_data(as_text=True)
+    check("教师端插件视图 200", r.status_code == 200, r.status_code)
+    check("插件整页由 iframe 承载", "<iframe" in html and "/plug/demo_plugin/panel" in html)
+    check("教师端框架仍在（左侧导航保留）", 'class="t-nav"' in html)
+    check("当前插件入口高亮", "t-nav-plug active" in html)
+    check("面包屑标明来源插件", "学情速览" in html)
+
+    html = teacher.get("/teacher/plugins").get_data(as_text=True)
+    check("插件管理页「打开面板」带视图 key", 'data-tkeys="main"' in html)
+
+    # 学生不该能进教师端的插件页面
+    r = student.get("/teacher/plug/demo_plugin/main")
+    check("学生访问教师端插件视图被拦", r.status_code in (302, 401, 403), r.status_code)
+
+    # 停用后入口消失，启用后恢复
+    teacher.post("/api/plugins/demo_plugin/disable", headers={"X-CSRF-Token": csrf(teacher)})
+    html = teacher.get("/teacher/").get_data(as_text=True)
+    check("停用后导航入口消失", "/teacher/plug/demo_plugin/main" not in html)
+    check("停用后直接访问 404", teacher.get("/teacher/plug/demo_plugin/main").status_code == 404)
+    teacher.post("/api/plugins/demo_plugin/enable", headers={"X-CSRF-Token": csrf(teacher)})
+    html = teacher.get("/teacher/").get_data(as_text=True)
+    check("启用后入口恢复", "/teacher/plug/demo_plugin/main" in html)
+
+    # inline 模式：插件返回片段，直接内联到教师端框架里（不用 iframe）
+    inline_pkg = io.BytesIO()
+    with zipfile.ZipFile(inline_pkg, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "id": "inline_plugin", "name": "片段插件", "version": "1.0.0",
+            "entry": "plugin:create_app",
+            "teacher_views": [{"key": "panel", "title": "片段面板", "path": "/panel",
+                               "mode": "inline", "order": 5}],
+        }, ensure_ascii=False))
+        zf.writestr("plugin.py",
+                    "from flask import Flask\n"
+                    "def create_app(ctx):\n"
+                    "    app = Flask(__name__)\n"
+                    "    @app.get('/panel')\n"
+                    "    def panel():\n"
+                    "        return '<div class=\"inline-frag\">片段内容 OK</div>'\n"
+                    "    return app\n")
+    r = upload(teacher, inline_pkg.getvalue(), "inline.zip")
+    check("安装 inline 视图插件", r.status_code == 200, r.get_data(as_text=True)[:200])
+    html = teacher.get("/teacher/").get_data(as_text=True)
+    check("inline 插件也进导航", "/teacher/plug/inline_plugin/panel" in html)
+    r = teacher.get("/teacher/plug/inline_plugin/panel")
+    html = r.get_data(as_text=True)
+    check("inline 插件视图 200", r.status_code == 200, r.status_code)
+    check("inline 片段已内联（无 iframe）", "<iframe" not in html)
+    check("片段内容出现在教师端页面", "片段内容 OK" in html)
+    check("教师端导航仍在（inline 也保留框架）", 'class="t-nav"' in html)
+
+    teacher.post("/api/plugins/inline_plugin/uninstall", json={"purge_data": False},
+                 headers={"X-CSRF-Token": csrf(teacher), "Content-Type": "application/json"})
+
     print("\n" + "=" * 56)
     print(f"通过 {len(PASS)} 项，失败 {len(FAIL)} 项")
     if FAIL:

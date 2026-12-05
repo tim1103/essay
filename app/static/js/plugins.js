@@ -86,7 +86,13 @@
     var act = btn.getAttribute('data-act');
 
     if (act === 'open') {
-      window.open('/plug/' + pid + '/', '_blank');
+      // 打开教师端集成视图（与左侧导航「插件面板」是同一个入口）；
+      // 插件没声明 teacher_views 时，退回插件根路径
+      var keys = (tr.getAttribute('data-tkeys') || '').split(',').filter(Boolean);
+      var url = keys.length
+        ? '/teacher/plug/' + pid + '/' + keys[0]
+        : '/plug/' + pid + '/';
+      window.open(url, '_blank');
       return;
     }
     if (act === 'enable' || act === 'disable') {

@@ -22,6 +22,19 @@
     <nav class="t-nav">
       {% for key, label, href in teacher_nav %}
       <a class="{% if active == key %}active{% endif %}" href="{{ href }}">{{ label }}</a>
+      {% if key == 'plugins' and plugin_teacher_views %}
+      {# 插件声明的教师端页面：并入左侧导航，和学生端一个思路（见 student/home.html） #}
+      <div class="t-nav-sep"><span>插件面板</span></div>
+      {% for pv in plugin_teacher_views %}
+      <a class="t-nav-plug{% if active == pv.entry %} active{% endif %}"
+         href="{{ url_for('teacher.plugin_view', pid=pv.pid, key=pv.key) }}"
+         title="{{ pv.plugin }} · {{ pv.title }}">
+        <span class="t-nav-plug-dot"></span>
+        <span class="t-nav-plug-text">{{ pv.title }}</span>
+        {% if pv.mode != 'inline' %}<span class="t-nav-ext" title="插件独立页面">↗</span>{% endif %}
+      </a>
+      {% endfor %}
+      {% endif %}
       {% endfor %}
     </nav>
     <div class="t-side-foot">内网部署 · 单教师账号</div>
