@@ -183,6 +183,25 @@ def title_of(filename: str) -> str:
     return stem.strip() or base
 
 
+def as_bool(value, default: bool = False) -> bool:
+    """把 JSON / 表单里的各种写法统一成 bool。
+
+    ``bool("false") is True`` 是 Python 的经典坑，接口层禁止再直接 ``bool(value)``。
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "是"):
+        return True
+    if text in ("0", "false", "no", "off", "否", ""):
+        return False
+    return default
+
+
 # ---------------- 文件名规范化与匹配辅助 ----------------
 
 _SEP_RE = re.compile(r"[\s_\-—－·.,，、()（）\[\]【】]+")

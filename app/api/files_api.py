@@ -44,6 +44,9 @@ def _stream_response(path: str, mimetype: str, filename: str, inline: bool = Tru
             if start >= size or start < 0:
                 return Response("Range Not Satisfiable", status=416, headers={"Content-Range": f"bytes */{size}"})
             end = min(end, size - 1)
+            # RFC 7233：end < start 的区间不合法，必须 416 而不是 206
+            if end < start:
+                return Response("Range Not Satisfiable", status=416, headers={"Content-Range": f"bytes */{size}"})
             status = 206
     length = max(0, end - start + 1)
 
@@ -214,6 +217,10 @@ def stream(file_id: str):
     filename = row["orig_name"] or row["title"]
     mimetype = mime_of(row["orig_name"] or "x" + (row["ext"] or ""))
     if variant == "preview":
+        # preview 变体只服务 Word/PPT 经 LibreOffice 转出的 PDF 产物；
+        # 视频转码（.mp4）/Excel 网格（.html）等绝不能贴 application/pdf 标头
+        if row["fmt_key"] not in ("word", "ppt"):
+            return abort_json(400, "该格式没有 PDF 预览", "unsupported")
         if row["preview_status"] != "ready" or not row["preview_path"] or not os.path.exists(row["preview_path"]):
             return abort_json(409, "预览尚未就绪", "not_ready")
         path = row["preview_path"]
@@ -259,6 +266,9 @@ def text_preview(file_id: str):
         return abort_json(403, REASON_TEXT.get(reason, "不可查看"), reason)
 
     fmt = row["fmt_key"]
+    # 只服务文本类格式；docx/视频等二进制不应被当文本吐出
+    if fmt not in ("txt", "md", "note"):
+        return abort_json(404, "该格式不支持文本预览", "unsupported")
     if fmt == "note":
         return jsonify({"type": "text", "text": row["note_body"] or ""})
 

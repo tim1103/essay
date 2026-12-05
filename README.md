@@ -75,7 +75,7 @@ essay_platform/
 │  ├─ db.py                   # SQLite 连接 / 显式事务 / 统计写入串行锁
 │  ├─ config.py utils.py      # 配置装载、时间/大小/扩展名/路径安全
 │  ├─ security.py             # bcrypt、会话、CSRF、登录限速、审计
-│  ├─ settings_resolver.py    # 管控解析：学生 > 小组（取最严）> 班级 > 全局
+│  ├─ settings_resolver.py    # 管控解析：全局开关（v1.9 仅全局；小组/班级覆盖已下线）
 │  ├─ visibility.py           # 可见性引擎（授权层 + 可打开层），所有端点复用
 │  ├─ matching.py             # 文件名识别（长名优先）、成绩行匹配
 │  ├─ uploads.py              # 上传会话、ZIP 安全解压、确认上传、TTL 清理
@@ -100,7 +100,7 @@ essay_platform/
 │  ├─ deploy.sh / start.sh    # Linux 一键部署（可选 systemd）与启动
 │  ├─ selfcheck.py            # 启动自检
 │  ├─ seed_demo.py            # 演示数据
-│  ├─ smoke_test.py           # 主站端到端自检（192 项断言）
+│  ├─ smoke_test.py           # 主站端到端自检（运行后按输出“通过 N 项”为准）
 │  ├─ plugin_test.py          # 插件系统自检（193 项，含安全与生命周期回归）
 │  ├─ package_plugin.py       # 插件目录 → 可上传 ZIP
 │  └─ sign_example.py         # SSO 签名示例（Python/Java/PHP）
@@ -128,9 +128,9 @@ essay_platform/
 | §5 上传会话 | `uploads.py` + `upload.js` | 三步向导（添加文件→识别学生→确认发布）；自动模式命中即绑本人、不再选发布范围，待确认文件默认公共资料+改绑学生搜索候选；公共模式第 3 步选范围；同名冲突跳过；导航拦截弹窗 + `popstate` + `pagehide` sendBeacon + 服务端 2h TTL 四重保障；无持久草稿 |
 | §5.4 ZIP | `uploads.stage_zip` | UTF-8/GBK 回退解码、zip-slip 校验、2GB/2000 条上限、忽略 `__MACOSX`/`.DS_Store`、嵌套 ZIP 提示重传、子目录映射多级文件夹 |
 | §6 自动识别 | `matching.py` | 7 位学号 + 长名优先；学号与姓名冲突转人工；`matched/unmatched/dup_name/multi_match/conflict/manual_rebound` |
-| §7 多格式预览 | `student/view.html` + `view.js` + `vendor/pdfjs` | PDF/Word/PPT 统一用 **pdf.js 官方 viewer**（iframe + 工具栏：翻页/缩放/搜索/下载/打印），资源全部本地内置、内网可用；Word/PPT 先经 LibreOffice 转 PDF；Excel→类 Office 网格；TXT/MD 净化内联；图片/音视频原生 + `controlsList=nodownload` |
+| §7 多格式预览 | `student/view.html` + `view.js` + `vendor/pdfjs` | PDF/Word/PPT 统一用 **pdf.js 官方 viewer**（iframe + 工具栏：翻页/缩放/搜索，**无下载/打印/绘图按钮**），资源全部本地内置、内网可用；Word/PPT 先经 LibreOffice 转 PDF；Excel→类 Office 网格；TXT/MD 净化内联；图片/音视频原生 + `controlsList=nodownload` |
 | §8 成绩下发 | `teacher_api.py` + `wizard.js` | 三步向导（上传→结构→匹配并发布）；按行绑定学生本人，匹配即发、未匹配跳过；教师可查看全部成绩行，学生只见表头 + 本人一行（卡片式） |
-| §9 功能管控 | `settings_resolver.py` + `controls` 页 | 21 个开关（已移除 HTML 格式）；三态覆盖（继承/开/关）；多小组取最严；学生视角预览显示生效来源 |
+| §9 功能管控 | `settings_resolver.py` + `controls` 页 | 21 个开关（已移除 HTML 格式）；仅全局开关（小组/班级覆盖已下线）；学生视角预览显示生效值 |
 | §10 统计心跳 | `stats.py` + `view.js` | 5s 心跳、`delta ≤ 8s`、切后台/息屏停表、`pagehide` 停止、多标签去重、刷新 +1 次 |
 | §11 SSO | `sso.py` | 5 分钟时效、nonce 一次性、常量时间比较、未知学号拒绝、姓名不一致放行并记日志 |
 | §12 UI | `tokens.css` / `student.css` / `teacher.css` | 浅色设计令牌（`#F1F3F7`/`#FFFFFF`/`#0B7285`）、12 栅格、960×543 精确布局、触控目标适配、8px 网格、160ms 动效、`prefers-reduced-motion` 降级；学生端成绩为自适应卡片（每行约 3-4 个、可滚动）、总览为默认首页 |
@@ -248,8 +248,8 @@ cfg = ctx.ai.config()
 其它辅助脚本：
 
 ```bash
-python3 scripts/plugin_test.py       # 插件系统端到端自检（193 项，含安全/生命周期回归）
-python3 scripts/smoke_test.py        # 主站端到端自检（192 项）
+python3 scripts/plugin_test.py       # 插件系统端到端自检（含安全/生命周期回归，按输出为准）
+python3 scripts/smoke_test.py        # 主站端到端自检（按输出“通过 N 项”为准）
 python3 scripts/plugin_shots.py      # 插件界面截图
 python3 scripts/message_shots.py     # 消息中心截图（推送台 / 消息中心 / 一键已读）
 python3 scripts/ai_shots.py          # AI 服务截图（配置页 / 点评台 / 消息中心）
@@ -303,7 +303,7 @@ python3 scripts/package_plugin.py X  # 打包插件目录为可上传的 ZIP
 ### 4.4 预览管线（§7）
 | 格式 | 管线 | 学生端 |
 |---|---|---|
-| PDF | 授权流式（Range） | pdf.js 官方 viewer：工具栏、翻页、缩放、搜索、下载、打印，全部同源本地资源 |
+| PDF | 授权流式（Range） | pdf.js 官方 viewer：工具栏、翻页、缩放、搜索（无下载/打印按钮），全部同源本地资源 |
 | Word / PPT | LibreOffice → PDF（入库后异步，2 并发） | 转 PDF 完成后与 PDF 完全同预览路径，不再自造渲染 |
 | Excel | openpyxl / xlrd → 结构化数据 | 类 Office Online 网格（列标/行号/公式栏/sheet 标签/选中高亮），合并单元格保留，>500 行截断并提示 |
 | TXT / MD | 编码探测（UTF-8/GBK…）/ markdown-it | 内联排版，字号 14/16/18/20 |
@@ -316,7 +316,8 @@ H.265 不在实测支持清单：播放失败会显示「当前设备无法播�
 GET /sso/login?sid=2023001&name=张三&ts=1764230400&nonce=<32位>&sign=<HMAC>
 sign = hex(HMAC_SHA256(secret, "sid={sid}&name={name}&ts={ts}&nonce={nonce}"))
 ```
-校验顺序：`sso_enabled` → 时效 ≤300s → nonce 未用过 → 常量时间比较签名 → 学号在名单且启用 → 建会话 → 首登强制改密。
+校验顺序：`sso_enabled` → 参数齐全 → `ts` 时效 ≤300s → **常量时间比较签名** → `nonce` 未用过（用后即焚）→ 学号在名单且启用 → 建会话 → 首登强制改密。
+（与 `docs/SSO对接文档.md` 一致：先验签、后消耗 nonce，避免伪造请求烧掉合法 nonce。）
 详见 `docs/SSO对接文档.md`，`scripts/sign_example.py` 可直接生成可用测试链接。
 
 ---
@@ -330,9 +331,10 @@ sign = hex(HMAC_SHA256(secret, "sid={sid}&name={name}&ts={ts}&nonce={nonce}"))
 | security | secret_key | 必改 | 会话签名密钥（改后所有登录失效） |
 | security | sso_secret | 必改 | 与教学平台一致的共享密钥 |
 | security | session_days | 30 | 长期登录（平板一人一台） |
-| limits | max_file_mb / max_audio_mb / max_video_mb / max_zip_mb | 50 / 500 / 1024 / 1024 | 各类上限 |
+| limits | max_file_mb / max_audio_mb / max_video_mb / max_zip_mb | 50 / 500 / 1024 / 1024 | 各类上限。HTTP 请求体上限（MAX_CONTENT_LENGTH）= 这四者的最大值 + 16MB，调大任一上限后更大的文件才能传得上来 |
 | limits | zip_max_total_mb / zip_max_entries | 2048 / 2000 | 解压炸弹防护 |
-| upload | session_ttl_hours | 2 | 暂存 TTL |
+| upload | session_ttl_hours | 2 | 暂存 TTL（到期自动丢弃未确认的暂存文件） |
+| security | secret_key / sso_secret | — | **禁止保留示例占位串**（`change-me*`）；留空或写占位串时程序会自动生成随机密钥 |
 | convert | soffice_path | soffice | Windows 形如 `C:\Program Files\LibreOffice\program\soffice.exe` |
 | convert | workers / timeout_seconds / retry | 2 / 120 / 1 | 转换线程池 |
 
@@ -346,7 +348,7 @@ sign = hex(HMAC_SHA256(secret, "sid={sid}&name={name}&ts={ts}&nonce={nonce}"))
 :: 启动自检（LibreOffice / 字体 / 目录 / 磁盘 / 端口 / 表结构 / PDF.js）
 python scripts\selfcheck.py
 
-:: 端到端自动化自检（独立临时库，覆盖 137 项断言）
+:: 端到端自动化自检（独立临时库，覆盖项数以脚本输出为准）
 python scripts\smoke_test.py
 ```
 

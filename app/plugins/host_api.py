@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..settings_resolver import DEFAULTS
-from ..utils import now_iso
+from ..utils import as_bool, now_iso
 
 # 支持的事件（emit_event 只会派发这几个）
 EVENTS = {
@@ -339,7 +339,7 @@ class _PlatformSettings:
             except (TypeError, ValueError):
                 continue
             if isinstance(values[key], bool):
-                val = bool(val)
+                val = as_bool(val, values[key])
             elif isinstance(values[key], int):
                 try:
                     val = int(val)
@@ -355,7 +355,8 @@ class _PlatformSettings:
             raise KeyError(f"平台没有名为「{key}」的管控项")
         default = DEFAULTS[key]
         if isinstance(default, bool):
-            value = bool(value)
+            # 禁止 bool(value)：字符串 "false"/"0" 会被当成 True
+            value = as_bool(value)
         elif isinstance(default, int):
             value = max(0, int(value))
         self._ctx.main_execute(

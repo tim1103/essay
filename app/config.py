@@ -51,10 +51,13 @@ def load_config(ini_path: str | None = None) -> dict:
     data_dir = os.path.abspath(os.path.expanduser(data_dir))
 
     secret = get("security", "secret_key", "")
-    if not secret or secret == "change-me":
+    # 占位串（config.ini.example 里的 change-me* ）绝不能当真密钥启用
+    if not secret or secret.startswith("change-me"):
         secret = secrets.token_urlsafe(32)
 
-    sso_secret = get("security", "sso_secret", "") or secrets.token_urlsafe(24)
+    sso_secret = get("security", "sso_secret", "") or ""
+    if not sso_secret or sso_secret.startswith("change-me"):
+        sso_secret = secrets.token_urlsafe(24)
 
     cfg = {
         "BASE_DIR": BASE_DIR,
@@ -93,7 +96,13 @@ def load_config(ini_path: str | None = None) -> dict:
         "CONVERT_TIMEOUT": _int(get("convert", "timeout_seconds", 120), 120),
         "CONVERT_RETRY": _int(get("convert", "retry", 1), 1),
 
-        "MAX_CONTENT_LENGTH": _int(get("limits", "max_zip_mb", 1024), 1024) * MB + 16 * MB,
+        # 请求体上限要覆盖最大的那类单文件/ZIP，否则更大的 max_video_mb 会永远 413
+        "MAX_CONTENT_LENGTH": max(
+            _int(get("limits", "max_file_mb", 50), 50),
+            _int(get("limits", "max_audio_mb", 500), 500),
+            _int(get("limits", "max_video_mb", 1024), 1024),
+            _int(get("limits", "max_zip_mb", 1024), 1024),
+        ) * MB + 16 * MB,
         "JSON_AS_ASCII": False,
 
         # ---- 插件 ----

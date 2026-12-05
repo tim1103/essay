@@ -42,6 +42,9 @@ def normalize_link(link: str | None) -> str:
         return ""
     if not s.startswith("/") or s.startswith("//"):
         return ""
+    # 浏览器把 "\/" 规范成 "//"，`/\evil.com` 会变成协议相对外链 —— 一并拒绝
+    if "\\" in s:
+        return ""
     if _BAD_LINK_RE.search(s):
         return ""
     return s[:500]

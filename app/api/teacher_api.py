@@ -22,8 +22,8 @@ from ..stats import (class_summary, class_summary_rows, export_csv, export_xlsx,
                      grade_rows, personal_rows, public_rows)
 from ..uploads import (UploadError, abort as abort_session, confirm, create_session,
                        list_items, remove_item, stage_direct_file)
-from ..utils import (ensure_dir, ext_of, fmt_of, human_size, new_id, now_iso, safe_join,
-                     title_of)
+from ..utils import (as_bool, ensure_dir, ext_of, fmt_of, human_size, new_id, now_iso,
+                     safe_join, title_of)
 from ..visibility import SCOPE_LABEL, scope_matches
 
 bp = Blueprint("teacher_api", __name__, url_prefix="/api")
@@ -285,14 +285,21 @@ def api_folder_create():
 @teacher_required
 def api_folder_update(fid: int):
     data = _body()
+    # 校验必须在事务之前：tx() 对正常 return 会 COMMIT，
+    # 若校验失败却从 with 块里 return，会造成「改名已提交 + 报错 400」的半提交
+    if "parent_id" in data:
+        pid = data["parent_id"]
+        try:
+            pid_int = int(pid) if pid else None
+        except (TypeError, ValueError):
+            return _err("父文件夹不合法")
+        if pid_int and pid_int in descendant_ids(fid):
+            return _err("不能移动到自己的子文件夹")
     with tx() as db:
         if "name" in data:
             db.execute("UPDATE folders SET name=? WHERE id=?", (str(data["name"]).strip(), fid))
         if "parent_id" in data:
-            pid = data["parent_id"]
-            if pid and int(pid) in descendant_ids(fid):
-                return _err("不能移动到自己的子文件夹")
-            db.execute("UPDATE folders SET parent_id=? WHERE id=?", (int(pid) if pid else None, fid))
+            db.execute("UPDATE folders SET parent_id=? WHERE id=?", (pid_int, fid))
     audit("folder_update", str(fid))
     return _ok()
 
@@ -379,7 +386,12 @@ def _public_item(it: dict) -> dict:
 @bp.get("/upload-session/<token>/items")
 @teacher_required
 def api_upload_items(token: str):
-    items = list_items(current_app, token)
+    if query_one("SELECT 1 FROM upload_sessions WHERE token=?", (token,)) is None:
+        return _err("上传会话已失效，请刷新上传页")
+    try:
+        items = list_items(current_app, token)
+    except UploadError as exc:
+        return _err(str(exc))
     return _ok(items=[_public_item(i) for i in items], total=len(items))
 
 
@@ -410,7 +422,12 @@ def api_upload_parse():
 @bp.delete("/upload-session/<token>/item/<item_id>")
 @teacher_required
 def api_upload_remove(token: str, item_id: str):
-    remove_item(current_app, token, item_id)
+    if query_one("SELECT 1 FROM upload_sessions WHERE token=?", (token,)) is None:
+        return _err("上传会话已失效，请刷新上传页")
+    try:
+        remove_item(current_app, token, item_id)
+    except UploadError as exc:
+        return _err(str(exc))
     return _ok(total=len(list_items(current_app, token)))
 
 
@@ -420,7 +437,10 @@ def api_upload_abort():
     data = request.get_json(silent=True) or request.form.to_dict() or {}
     token = data.get("token") or ""
     if token:
-        abort_session(current_app, token)
+        try:
+            abort_session(current_app, token)
+        except UploadError as exc:
+            return _err(str(exc))
     return _ok()
 
 
@@ -948,8 +968,15 @@ def api_grade_withdraw(gid: int):
 @bp.post("/grades/<int:gid>/delete")
 @teacher_required
 def api_grade_delete(gid: int):
+    row = query_one("SELECT storage_path FROM grades WHERE id=?", (gid,))
     with tx() as db:
-        db.execute("UPDATE grades SET status='deleted' WHERE id=?", (gid,))
+        # 成绩行保留（统计还要用），但源 Excel 立即物理删除并断开引用
+        db.execute("UPDATE grades SET status='deleted', storage_path=NULL WHERE id=?", (gid,))
+    if row and row["storage_path"] and os.path.exists(row["storage_path"]):
+        try:
+            os.remove(row["storage_path"])
+        except OSError:
+            pass
     audit("grade_delete", str(gid))
     return _ok(message="已移入回收站（统计保留）")
 
@@ -987,7 +1014,8 @@ def api_settings_put():
                 changed.append(f"{key}=继承")
                 continue
             if isinstance(DEFAULTS[key], bool):
-                val = bool(val)
+                # 禁止 bool(val)：字符串 "false"/"0" 会被当成 True
+                val = as_bool(val)
             else:
                 try:
                     val = max(0, int(val))
@@ -1101,6 +1129,7 @@ def api_stats_export():
         rows, name = personal_rows(date_from, date_to, sid, cls), "个人报告统计"
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    audit("stats_export", f"{tab} {fmt} {len(rows)} 行")
     if fmt == "xlsx":
         data = export_xlsx(rows, name[:28] or "统计")
         return Response(
@@ -1108,7 +1137,6 @@ def api_stats_export():
             headers={"Content-Disposition": f"attachment; filename={tab}_{stamp}.xlsx"},
         )
     data = export_csv(rows)
-    audit("stats_export", f"{tab} {fmt} {len(rows)} 行")
     return Response(
         data, mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={tab}_{stamp}.csv"},
@@ -1158,8 +1186,17 @@ def api_recycle_empty():
             except OSError:
                 pass
         convert.cleanup_preview(r["id"])
+    # 成绩源 Excel：已删除成绩的源文件一并清理（成绩行保留供统计）
+    for g in query("SELECT id, storage_path FROM grades WHERE status='deleted'"):
+        if g["storage_path"] and os.path.exists(g["storage_path"]):
+            try:
+                freed += os.path.getsize(g["storage_path"])
+                os.remove(g["storage_path"])
+            except OSError:
+                pass
     with tx() as db:
         db.execute("UPDATE files SET purged=1, storage_path=NULL, preview_path=NULL WHERE status='deleted' AND purged=0")
+        db.execute("UPDATE grades SET storage_path=NULL WHERE status='deleted' AND storage_path IS NOT NULL")
     audit("recycle_empty", f"物理删除 {len(rows)} 个文件，释放 {human_size(freed)}")
     return _ok(count=len(rows), freed=human_size(freed))
 
@@ -1598,7 +1635,8 @@ def api_plugin_controls_set():
         audit("settings_update", f"plugin:{pid}:{key}=<已清空>")
         return _ok(pid=pid, key=key, value="")
     if ctrl.type == "bool":
-        value = bool(value)
+        # 禁止 bool(value)：字符串 "false"/"0" 会被当成 True
+        value = as_bool(value)
     elif ctrl.type == "int":
         try:
             value = max(ctrl.min, min(ctrl.max, int(value)))

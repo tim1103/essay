@@ -193,6 +193,11 @@ def bulk_unread_counts() -> dict[str, int]:
     for t in query("SELECT * FROM file_scope_targets"):
         targets.setdefault(t["file_id"], []).append(t)
     viewed = {(r["file_id"], r["student_id"]) for r in query("SELECT file_id, student_id FROM file_views")}
+    # 与学生侧 collect_student_* 保持同一口径：file_views ∪ item_reads 才算已读
+    confirmed_f = {(r["item_id"], r["student_id"]) for r in
+                   query("SELECT item_id, student_id FROM item_reads WHERE kind='file'")}
+    confirmed_g = {(r["item_id"], r["student_id"]) for r in
+                   query("SELECT item_id, student_id FROM item_reads WHERE kind='grade'")}
     grades = query("SELECT * FROM grades WHERE status='published'")
     gtargets: dict[int, list] = {}
     for t in query("SELECT * FROM grade_scope_targets"):
@@ -208,13 +213,14 @@ def bulk_unread_counts() -> dict[str, int]:
             if not scope_matches(s, f["scope_type"], f["bound_student_id"], targets.get(f["id"], [])):
                 continue
             can_open, _ = openable(f, eff)
-            if can_open and (f["id"], s["id"]) not in viewed:
+            if can_open and (f["id"], s["id"]) not in viewed and (f["id"], s["id"]) not in confirmed_f:
                 n += 1
         if eff.get("grades_show", True):
             for g in grades:
                 if not scope_matches(s, g["scope_type"], None, gtargets.get(g["id"], [])):
                     continue
-                if (g["id"], s["id"]) in grow and (g["id"], s["id"]) not in gview:
+                if (g["id"], s["id"]) in grow and (g["id"], s["id"]) not in gview \
+                        and (g["id"], s["id"]) not in confirmed_g:
                     n += 1
         out[s["id"]] = n
     return out

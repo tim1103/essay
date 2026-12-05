@@ -36,7 +36,8 @@ def match_filename(filename: str, roster) -> dict:
     status: matched / unmatched / dup_name / multi_match / conflict
     """
     text = filename or ""
-    ids = [i for i in find_student_ids(text) if i in roster["by_id"]]
+    # 同一学号重复出现（如 "2023001_2023001_张三.pdf"）只算一个；去重后再判多匹配
+    ids = list(dict.fromkeys(i for i in find_student_ids(text) if i in roster["by_id"]))
     names = _names_in_text(text, roster)
 
     if len(ids) > 1:

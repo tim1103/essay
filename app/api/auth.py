@@ -88,9 +88,16 @@ def change_password_post():
     if not student and not teacher:
         return redirect(url_for("auth.login"))
 
+    cur_pw = request.form.get("current_password") or ""
     new_pw = request.form.get("new_password") or ""
     confirm = request.form.get("confirm_password") or ""
     must = bool(session.get("must_change_pw"))
+
+    # 改密必须验证当前密码（含首登：初始密码 123456）。
+    # 会话被劫持时攻击者不能直接改密锁死真用户。
+    stored = student["password_hash"] if student else teacher["password_hash"]
+    if not verify_password(cur_pw, stored):
+        return render_template("change_password.html", must=must, role=role, error="当前密码不正确")
 
     if new_pw != confirm:
         return render_template("change_password.html", must=must, role=role, error="两次输入的新密码不一致")
@@ -100,6 +107,9 @@ def change_password_post():
             return render_template("change_password.html", must=must, role=role, error=msg)
     elif not new_pw.strip():
         return render_template("change_password.html", must=must, role=role, error="新密码不能为空")
+
+    if verify_password(new_pw, stored):
+        return render_template("change_password.html", must=must, role=role, error="新密码不能与当前密码相同")
 
     with tx() as db:
         if student:

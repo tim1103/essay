@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import zipfile
 from datetime import timedelta
@@ -14,13 +15,17 @@ from datetime import timedelta
 from .convert import enqueue
 from .db import connect, execute, query, query_one, tx
 from .utils import (
-    EXT_TO_FMT, REJECT_EXT, ensure_dir, ext_of, fmt_of, new_id, now, now_iso,
-    safe_join, title_of,
+    EXT_TO_FMT, REJECT_EXT, ensure_dir, ext_of, fmt_of, human_size, new_id, now,
+    now_iso, safe_join, title_of,
 )
 
 DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 2000
 IGNORE_NAMES = {"__MACOSX", ".DS_Store", "Thumbs.db", "thumbs.db", "desktop.ini"}
+
+# 上传会话 token 一律是 new_id()（uuid4.hex，32 位小写十六进制）。
+# 白名单校验是路径拼接前的硬门槛：token=".." 曾导致 rmtree(data/tmp/..) 删掉整个 data/。
+_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class UploadError(Exception):
@@ -30,7 +35,10 @@ class UploadError(Exception):
 # ---------------- 会话 ----------------
 
 def _session_dir(cfg, token: str) -> str:
-    return os.path.join(cfg["TMP_DIR"], token)
+    if not _TOKEN_RE.match(token or ""):
+        raise UploadError("无效的上传会话")
+    # 双保险：结果必须仍在 TMP_DIR 之内
+    return safe_join(cfg["TMP_DIR"], token)
 
 
 def _meta_path(cfg, token: str) -> str:
@@ -62,7 +70,9 @@ def get_session(app, token: str):
 
 
 def abort(app, token: str):
-    shutil.rmtree(_session_dir(app.config, token), ignore_errors=True)
+    # 非法 token 只清库记录，绝不拼路径（防路径穿越删除）
+    if _TOKEN_RE.match(token or ""):
+        shutil.rmtree(_session_dir(app.config, token), ignore_errors=True)
     execute("DELETE FROM upload_sessions WHERE token=?", (token,))
 
 
@@ -115,6 +125,9 @@ def stage_direct_file(app, token: str, file_storage, match_fn=None) -> dict:
 
     # 先落盘到临时位置以获取真实大小
     tmp_path = safe_join(_session_dir(cfg, token), "_incoming_" + new_id())
+    # 直传文件按格式上限拦（不是 ZIP 上限）；未知扩展名先按 MAX_FILE_BYTES 兜底，
+    # 不合格由后面的 check_filename 正式拒绝
+    early_limit = limit_for(fmt_of(name), app)
     size = 0
     with open(tmp_path, "wb") as out:
         while True:
@@ -122,10 +135,10 @@ def stage_direct_file(app, token: str, file_storage, match_fn=None) -> dict:
             if not chunk:
                 break
             size += len(chunk)
-            if size > cfg["MAX_ZIP_BYTES"]:
+            if size > early_limit:
                 out.close()
                 os.remove(tmp_path)
-                raise UploadError("文件超出上限（最大 1GB）")
+                raise UploadError(f"文件超出上限（最大 {human_size(early_limit)}）")
             out.write(chunk)
 
     try:
@@ -187,7 +200,7 @@ def stage_zip(app, token: str, file_storage, match_fn=None) -> dict:
             if size > cfg["MAX_ZIP_BYTES"]:
                 out.close()
                 os.remove(zip_tmp)
-                raise UploadError("ZIP 超出上限（最大 1GB）")
+                raise UploadError(f"ZIP 超出上限（最大 {human_size(cfg['MAX_ZIP_BYTES'])}）")
             out.write(chunk)
 
     items, dirs, skipped = [], [], []
@@ -332,78 +345,91 @@ def confirm(app, token: str, options: dict) -> dict:
     teacher_only = 0
     pending = 0
     created = []
+    # 已搬进 FILES_DIR 的 (src, dest)；事务失败时整体搬回暂存区，避免文件蒸发
+    moved: list[tuple[str, str]] = []
 
-    with tx() as db:
-        for it in items:
-            src = safe_join(_session_dir(cfg, token), it["stored"])
-            if not os.path.exists(src):
-                continue
-            fid = new_id()
-            dest = safe_join(cfg["FILES_DIR"], fid + (it["ext"] or ""))
-            shutil.move(src, dest)
+    try:
+        with tx() as db:
+            for it in items:
+                src = safe_join(_session_dir(cfg, token), it["stored"])
+                if not os.path.exists(src):
+                    continue
+                fid = new_id()
+                dest = safe_join(cfg["FILES_DIR"], fid + (it["ext"] or ""))
+                shutil.move(src, dest)
+                moved.append((src, dest))
 
-            scope = dict(default_scope)
-            folder_id = default_folder
-            override = per_item.get(it["id"]) or {}
-            if override.get("scope"):
-                scope = override["scope"]
-            if "folder_id" in override:
-                folder_id = override["folder_id"]
+                scope = dict(default_scope)
+                folder_id = default_folder
+                override = per_item.get(it["id"]) or {}
+                if override.get("scope"):
+                    scope = override["scope"]
+                if "folder_id" in override:
+                    folder_id = override["folder_id"]
 
-            # 子目录自动映射为多级文件夹（未显式指定文件夹时）
-            if it.get("rel_dir") and not folder_id:
-                folder_id = _ensure_folder_chain(db, it["rel_dir"].split("/"), folder_cache)
+                # 子目录自动映射为多级文件夹（未显式指定文件夹时）
+                if it.get("rel_dir") and not folder_id:
+                    folder_id = _ensure_folder_chain(db, it["rel_dir"].split("/"), folder_cache)
 
-            status = it.get("match_status") or "unmatched"
-            auto_sid = it.get("student_id")
-            bound = None
-            scope_type = scope.get("type") or "none"
-            targets = [str(t) for t in (scope.get("ids") or [])]
-
-            # 「自动识别」模式：识别到人 → 一位同学（§15）；未解决 → 仅教师·待处理（§17）
-            # 只有逐文件覆盖（应用到选中）才改变这一默认，避免把学生个人报告误发给全班
-            explicit_scope = bool(override.get("scope"))
-            if options.get("mode") == "auto" and status == "matched" and not explicit_scope:
-                scope_type, bound, targets = "single", auto_sid, []
-            elif options.get("mode") == "auto" and status != "matched" and not explicit_scope:
-                scope_type, bound, targets = "none", None, []
-            if scope_type != "single":
+                status = it.get("match_status") or "unmatched"
+                auto_sid = it.get("student_id")
                 bound = None
-            if scope_type == "single":
-                bound = bound or (targets[0] if targets else None)
-                targets = []
+                scope_type = scope.get("type") or "none"
+                targets = [str(t) for t in (scope.get("ids") or [])]
 
-            is_teacher_only = scope_type == "none"
-            db.execute(
-                """INSERT INTO files (id, kind, title, orig_name, ext, fmt_key, size, storage_path,
-                        preview_path, preview_status, folder_id, scope_type, bound_student_id, status,
-                        sent_at, confirmed_at, note_body, match_status, auto_student_id, batch_id,
-                        orig_name_snapshot, created_at)
-                   VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?,'published',?,?,NULL,?,?,?,?,?)""",
-                (
-                    fid, "file", it["title"], it["orig_name"], it["ext"], it["fmt_key"], it["size"],
-                    dest,
-                    "pending" if it["fmt_key"] in ("word", "ppt", "excel", "video") else "none",
-                    folder_id, scope_type, bound, now_iso(), now_iso(),
-                    status, auto_sid, batch_id, it["orig_name"], now_iso(),
-                ),
-            )
-            for t in targets:
+                # 「自动识别」模式：识别到人 → 一位同学（§15）；未解决 → 仅教师·待处理（§17）
+                # 只有逐文件覆盖（应用到选中）才改变这一默认，避免把学生个人报告误发给全班
+                explicit_scope = bool(override.get("scope"))
+                if options.get("mode") == "auto" and status == "matched" and not explicit_scope:
+                    scope_type, bound, targets = "single", auto_sid, []
+                elif options.get("mode") == "auto" and status != "matched" and not explicit_scope:
+                    scope_type, bound, targets = "none", None, []
+                if scope_type != "single":
+                    bound = None
+                if scope_type == "single":
+                    bound = bound or (targets[0] if targets else None)
+                    targets = []
+
+                is_teacher_only = scope_type == "none"
                 db.execute(
-                    "INSERT OR IGNORE INTO file_scope_targets (file_id, target_type, target_id) VALUES (?,?,?)",
-                    (fid, "class" if scope_type in ("class", "multi_class") else
-                     ("group" if scope_type == "group" else "student"), t),
+                    """INSERT INTO files (id, kind, title, orig_name, ext, fmt_key, size, storage_path,
+                            preview_path, preview_status, folder_id, scope_type, bound_student_id, status,
+                            sent_at, confirmed_at, note_body, match_status, auto_student_id, batch_id,
+                            orig_name_snapshot, created_at)
+                       VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?,'published',?,?,NULL,?,?,?,?,?)""",
+                    (
+                        fid, "file", it["title"], it["orig_name"], it["ext"], it["fmt_key"], it["size"],
+                        dest,
+                        "pending" if it["fmt_key"] in ("word", "ppt", "excel", "video") else "none",
+                        folder_id, scope_type, bound, now_iso(), now_iso(),
+                        status, auto_sid, batch_id, it["orig_name"], now_iso(),
+                    ),
                 )
-            created.append({"id": fid, "fmt_key": it["fmt_key"], "scope_type": scope_type,
-                            "title": it["title"]})
-            if is_teacher_only:
-                teacher_only += 1
-                if status != "matched":
-                    pending += 1
-            else:
-                published += 1
+                for t in targets:
+                    db.execute(
+                        "INSERT OR IGNORE INTO file_scope_targets (file_id, target_type, target_id) VALUES (?,?,?)",
+                        (fid, "class" if scope_type in ("class", "multi_class") else
+                         ("group" if scope_type == "group" else "student"), t),
+                    )
+                created.append({"id": fid, "fmt_key": it["fmt_key"], "scope_type": scope_type,
+                                "title": it["title"]})
+                if is_teacher_only:
+                    teacher_only += 1
+                    if status != "matched":
+                        pending += 1
+                else:
+                    published += 1
 
-        db.execute("DELETE FROM upload_sessions WHERE token=?", (token,))
+            db.execute("DELETE FROM upload_sessions WHERE token=?", (token,))
+    except Exception:
+        # 补偿：DB 回滚时把已 move 的文件搬回暂存区，避免“既不在库也不在暂存”的蒸发
+        for src, dest in reversed(moved):
+            try:
+                if os.path.exists(dest):
+                    shutil.move(dest, src)
+            except OSError:
+                pass
+        raise
 
     for c in created:
         if c["fmt_key"] in ("word", "ppt"):
