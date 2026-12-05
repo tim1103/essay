@@ -36,6 +36,11 @@ def normalize_link(link: str | None) -> str:
     只放行「以单个 / 开头的相对路径」：拒绝 //host（协议相对外链）、
     拒绝含控制字符的串、拒绝绝对 URL —— 避免插件把学生引到站外或搞出
     开放重定向。
+
+    另外拒绝**路径段**里的 ``..``：浏览器会把 ``/plug/x/../../teacher/files``
+    规范化成 ``/teacher/files``，调用方的前缀白名单（``startswith('/plug/x/')``）
+    就被绕过了 —— 手册承诺的"防把学生带去教师端页面"会失效。
+    只查 path 部分：``?a=..`` 这类 query 里的点号是合法的。
     """
     s = str(link or "").strip()
     if not s:
@@ -46,6 +51,9 @@ def normalize_link(link: str | None) -> str:
     if "\\" in s:
         return ""
     if _BAD_LINK_RE.search(s):
+        return ""
+    path = s.split("?", 1)[0].split("#", 1)[0]
+    if any(seg == ".." for seg in path.split("/")):
         return ""
     return s[:500]
 

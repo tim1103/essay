@@ -89,7 +89,8 @@ debug = 1
                      data={"_csrf": csrf(teacher), "username": "admin", "password": "123456"})
     check("教师登录成功", r.status_code in (200, 302), r.status_code)
     teacher.post("/change-password",
-                 data={"_csrf": csrf(teacher), "new_password": "Teach@2026",
+                 data={"_csrf": csrf(teacher), "current_password": "123456",
+                       "new_password": "Teach@2026",
                        "confirm_password": "Teach@2026"})
     # 建两个学生（插件要读学生名单）
     for sid, name, cls in [("2023001", "张三", "高一(1)班"), ("2023002", "李四", "高一(1)班")]:
@@ -132,7 +133,8 @@ debug = 1
     r = student.post("/login", data={"_csrf": csrf(student), "sid": "2023001", "password": "123456"})
     check("学生登录成功", r.status_code in (200, 302), r.status_code)
     student.post("/change-password",
-                 data={"_csrf": csrf(student), "new_password": "stu12345",
+                 data={"_csrf": csrf(student), "current_password": "123456",
+                       "new_password": "stu12345",
                        "confirm_password": "stu12345"})
     r = student.get("/?tab=plug_demo_plugin_main")
     html = r.get_data(as_text=True)

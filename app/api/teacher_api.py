@@ -1302,7 +1302,7 @@ def api_plugins_install():
     """上传插件包并安装 / 升级（无需重启，即刻生效）。"""
     import hashlib
 
-    from ..plugins.loader import PluginError, install, save_to_db
+    from ..plugins.loader import (DowngradeBlocked, PluginError, install, save_to_db)
 
     upload = request.files.get("file")
     if upload is None or not (upload.filename or "").strip():
@@ -1331,19 +1331,30 @@ def api_plugins_install():
         try:
             result = install(current_app, _plugin_registry(), Path(tmp_path),
                              upload.filename, allow_downgrade=allow_downgrade)
+        except DowngradeBlocked as exc:
+            audit("plugin_install", f"失败：{exc}")
+            # 结构化 code：前端按码判断要不要弹二次确认，不依赖错误文案里的字眼。
+            return jsonify({"error": "downgrade_blocked", "code": "downgrade_blocked",
+                            "message": str(exc)}), 400
         except PluginError as exc:
             audit("plugin_install", f"失败：{exc}")
             return _err(str(exc), 400)
         manifest = result["manifest"]
-        save_to_db(current_app, manifest["id"], manifest, digest.hexdigest(), "enabled")
+        # 停用中的插件升级后仍是停用态：不能无条件写 enabled，否则老师明确关掉的
+        # 功能会在升级后自己跑起来。
+        still_enabled = bool(result.get("enabled", True))
+        save_to_db(current_app, manifest["id"], manifest, digest.hexdigest(),
+                   "enabled" if still_enabled else "disabled")
         action = {"new": "plugin_upgrade", "downgrade": "plugin_downgrade",
                   "same": "plugin_reinstall"}.get(result.get("change"), "plugin_install")
-        audit(action, f"{manifest['id']} v{manifest['version']}")
+        audit(action, f"{manifest['id']} v{manifest['version']}"
+                      + ("" if still_enabled else "（保持停用）"))
         return _ok(manifest=manifest, version=manifest.get("version", ""),
                    warnings=result.get("warnings", []),
                    upgraded=result.get("upgraded", False),
                    change=result.get("change", ""),
                    downgraded=result.get("downgraded", False),
+                   enabled=still_enabled,
                    previous_version=result.get("previous_version"))
     finally:
         try:
@@ -1393,9 +1404,15 @@ def api_plugins_inspect():
         except (PluginError, ManifestError) as exc:
             return _ok(ok=False, problems=[str(exc)], warnings=[])
         problems = list(_check_requirements(manifest))
-        module_file = code_dir / (manifest.module_name.replace(".", "/") + ".py")
-        if not module_file.is_file():
-            problems.append(f"入口模块不存在：{manifest.module_name}.py")
+        # 入口模块的判定必须与 loader._load_module 完全一致：它先找 <module>.py，
+        # 找不到再找 <module>/__init__.py（包形式入口）。预检只查前者时，
+        # 包形式入口会被误报「入口模块不存在」，真装却 HTTP 200 —— 作者会以为
+        # 包坏了，白白排查一轮。
+        rel = manifest.module_name.replace(".", "/")
+        if not ((code_dir / (rel + ".py")).is_file()
+                or (code_dir / rel / "__init__.py").is_file()):
+            problems.append(f"入口模块不存在：{manifest.module_name}.py"
+                            f"（也找不到 {manifest.module_name.replace('.', '/')}/__init__.py）")
         for view in manifest.teacher_views + manifest.student_views:
             if (view.path or "/") == "/":
                 warnings.append(f"视图「{view.key}」的 path 是根路径，插件需要有对应的 / 路由")
@@ -1462,9 +1479,13 @@ def api_plugin_rollback(pid: str):
         result = rollback(current_app, _plugin_registry(), pid, version)
     except PluginError as exc:
         return _err(str(exc), 400)
-    save_to_db(current_app, pid, result.get("manifest") or {}, "", "enabled")
-    audit("plugin_rollback", f"{pid} → {version}")
-    return _ok(version=version, manifest=result.get("manifest"))
+    # 停用中的插件回滚后仍是停用态（见 loader.rollback）
+    still_enabled = bool(result.get("enabled", True))
+    save_to_db(current_app, pid, result.get("manifest") or {}, "",
+               "enabled" if still_enabled else "disabled")
+    audit("plugin_rollback", f"{pid} → {version}"
+                             + ("" if still_enabled else "（保持停用）"))
+    return _ok(version=version, manifest=result.get("manifest"), enabled=still_enabled)
 
 
 @bp.post("/plugins/<pid>/uninstall")
@@ -1519,6 +1540,16 @@ def api_plugin_log_clear(pid: str):
                     removed += 1
                 except OSError:
                     pass
+    # 文件被 unlink 后，插件 logger 的 handler 还握着已删除文件的句柄，
+    # 不重建的话新日志写不进磁盘（教师清空日志后看到的一直是空）。
+    try:
+        from pathlib import Path as _Path
+
+        from ..plugins.host_api import reset_plugin_logger
+
+        reset_plugin_logger(pid, _Path(base) / "plugin.log")
+    except Exception:
+        pass
     audit("plugin_log_clear", pid)
     return _ok(removed=removed)
 
@@ -1599,7 +1630,13 @@ def api_plugin_controls():
             value = handle.ctx.settings.get(ctrl.key, ctrl.default)
         except Exception:
             value = ctrl.default
-        is_set = value not in (None, "")
+        # is_set 看"键是否存在"，不是"值是否非空"：清空（删键）后值回落到
+        # manifest 默认值（可能是 True / 20 这种非空值），用"值非空"判会让
+        # secret 的「清空」按钮在清空后仍然显示。
+        try:
+            is_set = handle.ctx.settings.has(ctrl.key)
+        except Exception:
+            is_set = value not in (None, "")
         out.append({
             "pid": handle.pid, "plugin": handle.name,
             "key": ctrl.key, "label": ctrl.label, "desc": ctrl.desc,
@@ -1631,9 +1668,11 @@ def api_plugin_controls_set():
         return _err("该插件没有这个管控项", 404)
     value = body.get("value")
     if body.get("clear"):
-        handle.ctx.settings.set(key, "")
-        audit("settings_update", f"plugin:{pid}:{key}=<已清空>")
-        return _ok(pid=pid, key=key, value="")
+        # 删键而不是写空串：写空串后 get(key, <manifest default>) 会一直返回空串，
+        # manifest 声明的默认值永远回不来（教师以为"恢复默认"，实际是空值）。
+        handle.ctx.settings.delete(key)
+        audit("settings_update", f"plugin:{pid}:{key}=<已清空，回落默认 {ctrl.default!r}>")
+        return _ok(pid=pid, key=key, value=ctrl.default, cleared=True, is_set=False)
     if ctrl.type == "bool":
         # 禁止 bool(value)：字符串 "false"/"0" 会被当成 True
         value = as_bool(value)

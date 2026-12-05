@@ -15,7 +15,14 @@
     }
     return fetch(url, opt).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
-        if (!r.ok) throw new Error(j.message || ('请求失败（' + r.status + '）'));
+        if (!r.ok) {
+          // 把结构化 code 挂在 Error 上：调用方按码分支，不靠匹配错误文案里的字眼
+          // （以前用 err.message.indexOf('允许降级')，后端改一个字降级保护就静默失效）。
+          var err = new Error(j.message || ('请求失败（' + r.status + '）'));
+          err.code = j.code || j.error || '';
+          err.status = r.status;
+          throw err;
+        }
         return j;
       });
     });
@@ -53,11 +60,78 @@
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (!r.ok) {
           var err = new Error(j.message || ('请求失败（' + r.status + '）'));
+          err.code = j.code || j.error || '';
           err.payload = j;
+          err.status = r.status;
           throw err;
         }
         return j;
       });
+    });
+  }
+
+  /* ---------------- 页面内模态框 ----------------
+     替代 window.prompt / window.confirm：手册通篇强调平板场景，原生弹窗在触屏上
+     体验很差（无法选中文本、键盘遮挡、样式不可控），而且 prompt 在部分平板浏览器
+     上直接被禁用。返回 Promise，语义与原生一致（取消 = null / false）。 */
+  function modal(opts) {
+    return new Promise(function (resolve) {
+      var mask = document.createElement('div');
+      mask.className = 'modal-mask';
+      mask.style.cssText = 'position:fixed;inset:0;background:rgba(20,23,28,.45);'
+        + 'display:flex;align-items:center;justify-content:center;z-index:400;padding:16px';
+      var card = document.createElement('div');
+      card.className = 'card';
+      card.style.cssText = 'max-width:480px;width:100%;margin:0;background:var(--surface);'
+        + 'border-radius:var(--radius);box-shadow:var(--shadow-lg);padding:20px';
+      var body = '<div class="card-title"><h2>' + esc(opts.title) + '</h2></div>'
+        + '<div class="hint-text" style="white-space:pre-line;line-height:1.7">'
+        + esc(opts.message) + '</div>';
+      if (opts.input) {
+        body += '<input class="input" type="text" data-modal-input '
+          + 'placeholder="' + esc(opts.placeholder || '') + '" '
+          + 'style="width:100%;margin-top:12px" autocomplete="off">';
+      }
+      if (opts.checkbox) {
+        body += '<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;'
+          + 'font-size:13px;line-height:1.6"><input type="checkbox" data-modal-check>'
+          + '<span>' + esc(opts.checkbox) + '</span></label>';
+      }
+      body += '<div class="toolbar" style="margin-top:16px;justify-content:flex-end;gap:8px">'
+        + '<button class="btn" type="button" data-modal-cancel>取消</button>'
+        + '<button class="btn primary" type="button" data-modal-ok>'
+        + esc(opts.okText || '确定') + '</button></div>';
+      card.innerHTML = body;
+      mask.appendChild(card);
+      document.body.appendChild(mask);
+
+      var input = card.querySelector('[data-modal-input]');
+      var check = card.querySelector('[data-modal-check]');
+      function close(val) {
+        document.removeEventListener('keydown', onKey);
+        if (mask.parentNode) mask.parentNode.removeChild(mask);
+        resolve(val);
+      }
+      function onKey(ev) {
+        if (ev.key === 'Escape') { close(opts.input ? null : false); }
+        else if (ev.key === 'Enter' && input) { close(input.value); }
+      }
+      document.addEventListener('keydown', onKey);
+      card.querySelector('[data-modal-cancel]').addEventListener('click', function () {
+        close(opts.input ? null : false);
+      });
+      card.querySelector('[data-modal-ok]').addEventListener('click', function () {
+        if (opts.input) { close(input.value); return; }
+        if (opts.checkbox) { resolve(check.checked ? 'checked' : 'unchecked'); return; }
+        close(true);
+      });
+      mask.addEventListener('click', function (ev) {
+        if (ev.target === mask) close(opts.input ? null : false);
+      });
+      if (input) { input.focus(); } else {
+        var ok = card.querySelector('[data-modal-ok]');
+        if (ok) ok.focus();
+      }
     });
   }
 
@@ -107,12 +181,17 @@
       }
 
       attempt(null).catch(function (err) {
-        // 降级保护：服务端要求显式确认时，这里弹一次确认再重试
-        if (err.message && err.message.indexOf('允许降级') >= 0
-            && window.confirm(err.message + '\n\n确实要降级吗？降级后新版功能会消失。')) {
+        // 降级保护：按结构化 code 判断（后端返回 code="downgrade_blocked"）。
+        // 以前靠 err.message.indexOf('允许降级') 匹配文案，后端改一个字就静默失效。
+        if (err.code !== 'downgrade_blocked') throw err;
+        return modal({
+          title: '确认降级',
+          message: err.message + '\n\n确实要降级吗？降级后新版功能会消失。',
+          okText: '确认降级'
+        }).then(function (ok) {
+          if (!ok) throw new Error('已取消降级');
           return attempt({ allow_downgrade: '1' });
-        }
-        throw err;
+        });
       }).then(function (j) {
         var m = j.manifest || {};
         var warn = (j.warnings && j.warnings.length)
@@ -121,11 +200,23 @@
         var verb = j.downgraded ? ('（由 ' + esc(j.previous_version) + ' 降级）')
           : (j.upgraded ? ('（由 ' + esc(j.previous_version) + ' 升级）')
             : (j.change === 'same' ? '（同版本覆盖）' : ''));
+        var keep = j.enabled === false ? '（插件当前处于停用状态，代码已更新但未启用）' : '';
         resultBox('<div class="alert ok">已安装 <b>' + esc(m.name) + '</b> v' + esc(m.version)
-          + verb + '，即刻生效，无需重启。' + warn + '</div>');
+          + verb + keep + '，即刻生效，无需重启。' + warn + '</div>');
         toast('安装成功', 'ok');
+        // warnings（被跳过的非法 ZIP 条目）不能被 reload 冲掉：老师来不及看。
+        // 存进 sessionStorage，reload 后由 restoreWarnings() 重新渲染。
+        try {
+          if (j.warnings && j.warnings.length) {
+            sessionStorage.setItem('essay_plugin_install_warnings',
+              JSON.stringify({ name: m.name, version: m.version, warnings: j.warnings }));
+          } else {
+            sessionStorage.removeItem('essay_plugin_install_warnings');
+          }
+        } catch (e) { /* 隐私模式下 sessionStorage 可能不可用，忽略 */ }
         setTimeout(function () { location.reload(); }, 1200);
       }).catch(function (err) {
+        if (err.message === '已取消降级') { toast('已取消降级', 'err'); return; }
         resultBox('<div class="alert error">安装失败：' + esc(err.message) + '</div>');
         toast(err.message, 'err');
       }).then(function () {
@@ -134,6 +225,24 @@
       });
     });
   }
+
+  /* reload 后把上一次的安装 warnings 重新显示出来（只显示一次）。 */
+  function restoreWarnings() {
+    var raw;
+    try { raw = sessionStorage.getItem('essay_plugin_install_warnings'); }
+    catch (e) { return; }
+    if (!raw) return;
+    try { sessionStorage.removeItem('essay_plugin_install_warnings'); } catch (e) { /* ignore */ }
+    var data;
+    try { data = JSON.parse(raw); } catch (e) { return; }
+    if (!data || !data.warnings || !data.warnings.length) return;
+    var html = '<div class="alert warn"><b>' + esc(data.name) + ' v' + esc(data.version)
+      + ' 安装完成，但有以下条目被跳过：</b><ul style="margin:6px 0 0 18px">'
+      + data.warnings.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('')
+      + '</ul></div>';
+    resultBox(html);
+  }
+  restoreWarnings();
 
   /* ---------------- 列表操作 ---------------- */
   document.addEventListener('click', function (e) {
@@ -165,28 +274,54 @@
       var sel = tr ? tr.querySelector('[data-ver]') : null;
       var ver = sel ? sel.value : '';
       if (!ver) { toast('请选择要切回的版本', 'err'); return; }
-      if (!window.confirm('确定把「' + pid + '」切回 v' + ver + '？\n插件数据会保留。')) return;
-      api('POST', '/api/plugins/' + pid + '/rollback', { version: ver })
-        .then(function () { toast('已切回 v' + ver, 'ok'); location.reload(); })
-        .catch(function (err) { toast(err.message, 'err'); });
+      // 选中项等于当前版本时是空操作，直接拦掉并说明（以前会弹「切回 v2.0？」
+      // 而当前就是 2.0，老师以为做了切换）。
+      var curVer = sel ? (sel.getAttribute('data-current') || '') : '';
+      if (curVer && ver === curVer) {
+        toast('v' + ver + ' 已经是当前版本，请在下拉里选一个更早的版本', 'err');
+        return;
+      }
+      modal({
+        title: '切回旧版本',
+        message: '确定把「' + pid + '」从 v' + curVer + ' 切回 v' + ver + '？\n插件数据会保留。',
+        okText: '确认切回'
+      }).then(function (ok) {
+        if (!ok) return;
+        return api('POST', '/api/plugins/' + pid + '/rollback', { version: ver })
+          .then(function () { toast('已切回 v' + ver, 'ok'); location.reload(); })
+          .catch(function (err) { toast(err.message, 'err'); });
+      });
       return;
     }
     if (act === 'uninstall') {
       // 卸载不可逆：要求把插件 id 原样输入一次，再单独问"要不要连数据一起删"
-      var typed = window.prompt(
-        '卸载「' + pid + '」会删除插件代码，且无法撤销。\n请输入插件 id 以确认：', '');
-      if (typed === null) return;
-      if (String(typed).trim() !== pid) { toast('输入的 id 不匹配，已取消', 'err'); return; }
-      var purge = window.confirm(
-        '是否同时删除插件的全部数据（plugin.db、日志）？\n\n' +
-        '确定 = 连数据一起删除（不可恢复）\n取消 = 仅删代码，数据保留（将来重装还能用）');
-      api('POST', '/api/plugins/' + pid + '/uninstall',
-          { purge_data: purge, confirm: pid })
-        .then(function () {
-          toast(purge ? '已卸载（含数据）' : '已卸载（数据保留）', 'ok');
-          location.reload();
-        })
-        .catch(function (err) { toast(err.message, 'err'); });
+      modal({
+        title: '卸载插件',
+        message: '卸载「' + pid + '」会删除插件代码，且无法撤销。\n请输入插件 id 以确认：',
+        input: true,
+        placeholder: pid,
+        okText: '下一步'
+      }).then(function (typed) {
+        if (typed === null) return;
+        if (String(typed).trim() !== pid) { toast('输入的 id 不匹配，已取消', 'err'); return; }
+        return modal({
+          title: '是否同时删除数据',
+          message: '插件的业务数据（plugin.db、日志）要一起删除吗？\n\n'
+            + '勾选 = 连数据一起删除（不可恢复）\n不勾选 = 仅删代码，数据保留（将来重装还能用）',
+          checkbox: '同时删除插件的全部数据（不可恢复）',
+          okText: '确认卸载'
+        }).then(function (choice) {
+          if (choice === false) return;
+          var purge = choice === 'checked';
+          return api('POST', '/api/plugins/' + pid + '/uninstall',
+              { purge_data: purge, confirm: pid })
+            .then(function () {
+              toast(purge ? '已卸载（含数据）' : '已卸载（数据保留）', 'ok');
+              location.reload();
+            })
+            .catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
       return;
     }
     if (act === 'log') {
@@ -207,13 +342,19 @@
     if (act === 'log-clear') {
       var lp = document.getElementById('log-title').getAttribute('data-pid');
       if (!lp) return;
-      if (!window.confirm('清空「' + lp + '」的日志？')) return;
-      api('DELETE', '/api/plugins/' + lp + '/log')
-        .then(function () {
-          document.getElementById('log-body').textContent = '（已清空）';
-          toast('日志已清空', 'ok');
-        })
-        .catch(function (err) { toast(err.message, 'err'); });
+      modal({
+        title: '清空日志',
+        message: '清空「' + lp + '」的全部日志（含已轮转的 .1/.2/.3）？',
+        okText: '清空'
+      }).then(function (ok) {
+        if (!ok) return;
+        return api('DELETE', '/api/plugins/' + lp + '/log')
+          .then(function () {
+            document.getElementById('log-body').textContent = '（已清空）';
+            toast('日志已清空', 'ok');
+          })
+          .catch(function (err) { toast(err.message, 'err'); });
+      });
       return;
     }
   });

@@ -150,15 +150,43 @@ ACTION_LABEL = {
     "stats_export": "导出统计",
     "plugin_install": "安装插件",
     "plugin_upgrade": "升级插件",
+    "plugin_downgrade": "降级插件",
+    "plugin_reinstall": "同版本重装插件",
     "plugin_enable": "启用插件",
     "plugin_disable": "停用插件",
     "plugin_uninstall": "卸载插件",
     "plugin_rollback": "回滚插件",
+    "plugin_log_clear": "清空插件日志",
+    "plugin_view": "打开插件面板",
     "ai_config_update": "修改 AI 配置",
     "ai_config_clear": "清空 AI 配置",
     "ai_config_read": "取用 AI 凭据",
     "ai_test": "测试 AI 连接",
 }
+
+
+def audit_detail(detail: str) -> str:
+    """把审计 detail 里的内部标识翻译成中文。
+
+    插件相关的 detail 有两种形态：
+    - ``plugin:<pid>:<key>=<value>``（管控项改动，如 ``plugin:wrongbook:daily_limit=1``）
+    - ``plugin:<pid>:<action>``（插件自己的审计动作，如 ``plugin:demo_plugin:demo_panel``）
+
+    直接显示时老师看到的是一串代码。保留 pid/key/action 原样可核对，只把结构写清楚。
+    """
+    s = str(detail or "")
+    if not s.startswith("plugin:"):
+        return s
+    head, sep, value = s.partition("=")
+    parts = head.split(":")
+    if len(parts) >= 3:
+        pid, key = parts[1], ":".join(parts[2:])
+        if sep:
+            return f"插件 {pid} · 管控项 {key} = {value}"
+        return f"插件 {pid} · {key}"
+    if len(parts) == 2:
+        return f"插件 {parts[1]}" + (f" = {value}" if sep else "")
+    return s
 
 
 

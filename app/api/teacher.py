@@ -585,19 +585,25 @@ def plugins_page():
     pids = sorted(set(list(known.keys()) + registry.ids()))
     items = []
     from ..plugins.loader import list_versions
+    from ..plugins.manifest import PERMISSIONS
 
     for pid in pids:
         handle = registry.get(pid)
         meta = known.get(pid, {})
         versions = list_versions(current_app, pid)
+        perms = (handle.manifest.permissions if handle else [])
+        cur_ver = (handle.version if handle else meta.get("version", ""))
         items.append({
             "id": pid,
             "name": (handle.manifest.name if handle else (meta.get("name") or pid)),
-            "version": (handle.version if handle else meta.get("version", "")),
+            "version": cur_ver,
             "author": (handle.manifest.author if handle else meta.get("author", "")),
             "description": (handle.manifest.description if handle else meta.get("description", "")),
             "enabled": handle is not None,
-            "permissions": (handle.manifest.permissions if handle else []),
+            "permissions": perms,
+            # 中文说明：列表页直接显示英文权限码（students.read、audit.write），
+            # 老师看不懂。英文码放在 title 里悬停可见，便于作者核对 manifest。
+            "permission_labels": [PERMISSIONS.get(p, p) for p in perms],
             "apis": ([a.name for a in handle.manifest.apis] if handle else []),
             "views": ([v.title for v in handle.manifest.teacher_views + handle.manifest.student_views]
                        if handle else []),
@@ -611,13 +617,29 @@ def plugins_page():
             "installed_at": meta.get("installed_at", ""),
             "db_status": meta.get("status", ""),
             "versions": versions,
+            # 回滚下拉的默认项：上一个版本，而不是当前版本。
+            # 默认选中当前版本时点「切回」是空操作（确认框问"切回 v2.0？"而当前就是 2.0）。
+            "rollback_default": next((v for v in reversed(versions) if v != cur_ver),
+                                     (versions[0] if versions else "")),
             # 能不能回滚：至少要有两个历史版本，且当前不是"异常"状态
             "can_rollback": len(versions) > 1,
             # "重新加载"只给加载失败（status=error）用；正常停用的仍然显示"启用"
             "retryable": handle is None and bool(versions) and meta.get("status") == "error",
         })
+    # 真实上限由后端注入：模板里写死"包上限 50MB / 2000 条目 / 单文件 32MB /
+    # 解压后 256MB"，管理员改过 config.ini 的 max_package_mb 后页面就在说谎。
+    from ..plugins.manifest import (MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES)
+
+    limits = {
+        "package_mb": int(current_app.config.get("PLUGIN_MAX_PACKAGE_BYTES")
+                          or 50 * 1024 * 1024) // 1024 // 1024,
+        "entries": MAX_ENTRIES,
+        "entry_mb": MAX_ENTRY_BYTES // 1024 // 1024,
+        "total_mb": MAX_TOTAL_BYTES // 1024 // 1024,
+    }
     return render_template("teacher/plugins.html", active="plugins", items=items,
-                           plugin_enabled=current_app.config.get("PLUGIN_ENABLED", True))
+                           plugin_enabled=current_app.config.get("PLUGIN_ENABLED", True),
+                           limits=limits)
 
 
 # ---------------- 教师端插件页面 ----------------

@@ -48,7 +48,7 @@
           <td class="nowrap">{{ a.ts }}</td>
           <td><span class="badge blue" title="{{ a.action }}">{{ a.action|action }}</span></td>
           <td class="mono">{{ a.actor }}</td>
-          <td class="ellipsis">{{ a.detail }}</td>
+          <td class="ellipsis" title="{{ a.detail }}">{{ a.detail|audit_detail }}</td>
           <td class="mono">{{ a.ip }}</td>
         </tr>
         {% else %}

@@ -5,12 +5,19 @@
   "author": "学情中心",
   "description": "示例插件③：演示插件给用户推送提示消息。ctx.notify.push() 推的消息会出现在学生端「消息中心」，与新文件、新成绩归在一起计数。",
   "entry": "plugin:create_app",
-  "permissions": ["students.read", "notify.push", "audit.write"],
+  "permissions": [
+    "students.read",
+    "notify.push",
+    "audit.write"
+  ],
   "apis": [
     {
       "name": "push_digest",
       "desc": "给指定学生（或全班）推送一条学情摘要消息",
-      "params": { "student_id": "string?", "class_name": "string?" }
+      "params": {
+        "student_id": "string?",
+        "class_name": "string?"
+      }
     },
     {
       "name": "sent_summary",
@@ -19,11 +26,23 @@
     }
   ],
   "teacher_views": [
-    { "key": "console", "title": "通知推送台", "path": "/console", "mode": "page", "order": 30 }
+    {
+      "key": "console",
+      "title": "通知推送台",
+      "path": "/console",
+      "mode": "page",
+      "order": 30
+    }
   ],
   "student_views": [
-    { "key": "inbox", "title": "我的通知", "path": "/inbox", "mode": "inline",
-      "visible_control": "enabled", "order": 30 }
+    {
+      "key": "inbox",
+      "title": "我的通知",
+      "path": "/inbox",
+      "mode": "inline",
+      "visible_control": "enabled",
+      "order": 30
+    }
   ],
   "controls": [
     {
@@ -36,10 +55,26 @@
     {
       "key": "default_level",
       "label": "默认消息级别",
-      "desc": "info 普通 / warn 重要 / urgent 紧急（决定学生端的醒目程度）",
-      "type": "text",
-      "default": "info"
+      "desc": "决定学生端消息的醒目程度",
+      "type": "select",
+      "default": "info",
+      "options": [
+        {
+          "value": "info",
+          "label": "普通（蓝色）"
+        },
+        {
+          "value": "warn",
+          "label": "重要（黄色）"
+        },
+        {
+          "value": "urgent",
+          "label": "紧急（红色）"
+        }
+      ]
     }
   ],
-  "requirements": ["Flask>=3.0"]
+  "requirements": [
+    "Flask>=3.0"
+  ]
 }

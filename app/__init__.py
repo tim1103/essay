@@ -199,6 +199,13 @@ def create_app(config_path: str | None = None) -> Flask:
 
         return ACTION_LABEL.get(value, value or "")
 
+    @app.template_filter("audit_detail")
+    def _audit_detail(value):
+        """审计 detail → 中文（把 plugin:<pid>:<key>=<value> 这类内部标识写清楚）。"""
+        from .utils import audit_detail
+
+        return audit_detail(value)
+
     # ---------------- 错误页 ----------------
     @app.errorhandler(404)
     def _404(e):

@@ -64,11 +64,18 @@ def home():
     # 插件入口（inline 模式在主站内渲染；page 模式是独立整页，不走这个 tab 体系）
     plugin_views = _plugin_student_views()
     plugin_tabs = {v["tab"]: v for v in plugin_views if v["mode"] == "inline"}
+    # 入口失效（插件被停用 / 管控开关关掉 / 插件已卸载）时不能静默回落到「总览」：
+    # 学生从书签或消息链接点进来，只看到页面换了，不知道发生了什么。
+    tab_notice = ""
     if tab not in ({t[0] for t in TABS} | {"all"} | set(plugin_tabs)):
+        if tab.startswith("plug_"):
+            tab_notice = "该功能入口已关闭或不可用，已为你显示「总览」。"
         tab = "overview"
     if tab == "grades" and not eff.get("grades_show", True):
+        tab_notice = "成绩功能已关闭，已为你显示「总览」。"
         tab = "overview"
     if tab == "fav" and not eff.get("favorites_show", True):
+        tab_notice = "收藏功能已关闭，已为你显示「总览」。"
         tab = "overview"
 
     q = (request.args.get("q") or "").strip()
@@ -209,6 +216,7 @@ def home():
         unread_show=eff.get("unread_show", True), favorites_show=eff.get("favorites_show", True),
         grades_show=eff.get("grades_show", True),
         plugin_views=plugin_views, current_plugin=current_plugin,
+        tab_notice=tab_notice,
     )
 
 

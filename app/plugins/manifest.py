@@ -25,16 +25,20 @@ ENTRY_RE = re.compile(
 # 视图路径：站内路径，禁止 .. 与协议头
 VIEW_PATH_RE = re.compile(r"^/[A-Za-z0-9_\-./]*$")
 
-# 权限码白名单：与 host_api 里实际开放的能力一一对应
+# 权限码白名单：与 host_api 里实际开放的能力一一对应。
+# 这里的中文说明会直接显示在教师端插件列表页的「权限」一栏，
+# 与手册 §6.9 的表格保持一致（老师看到的和作者读到的得是同一句话）。
 PERMISSIONS = {
     "students.read": "读取学生名单",
     "settings.read": "读取平台管控生效值",
     "settings.write": "修改平台管控开关",
-    "audit.write": "写平台审计日志",
+    # 加「主动」二字：SDK 自己记账（推送、取 KEY、权限拒绝）不占用 audit.write，
+    # 手册 §6.9 特意强调过这一点，列表页也得说清楚，否则老师以为装了插件就在写审计。
+    "audit.write": "主动写平台审计日志",
     "files.read": "读取平台文件元信息与正文",
     "grades.read": "读取平台成绩",
     "notify.push": "向学生推送消息通知",
-    "ai.use": "读取平台 AI 服务地址与 KEY",
+    "ai.use": "取用平台 AI 服务地址与 KEY",
 }
 
 # 管控项类型

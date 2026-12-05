@@ -107,6 +107,10 @@ body.page-teacher { background: var(--bg); }
   border-radius: var(--radius);
   padding: 20px;
   margin-bottom: 16px;
+  /* 必须定位：tokens.css 的 .state-box 是 position:absolute; inset:0，
+     没有定位祖先时会退化成以 body 为准，铺满整个视口并拦截所有指针事件
+     （表现为「插件列表为空」时「上传并安装」按钮点不动）。 */
+  position: relative;
 }
 .card-title {
   display: flex;
@@ -749,7 +753,9 @@ table.data.matrix {
 }
 
 /* 插件页面容器 */
-.plug-wrap { display: flex; flex-direction: column; gap: 12px; }
+/* 必须定位：同 .card，插件片段加载失败时的 .state-box 需要以本容器为定位上下文，
+   否则会铺满整个教师端（含左侧导航）并拦截点击。 */
+.plug-wrap { display: flex; flex-direction: column; gap: 12px; position: relative; }
 .plug-bar {
   display: flex;
   align-items: center;

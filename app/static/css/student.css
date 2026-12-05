@@ -62,6 +62,14 @@
   border: 1px solid rgba(27, 127, 69, .26);
   border-left: 4px solid var(--success);
 }
+/* 警告态：安装成功但有条目被跳过（非法路径 / 越界条目）。以前借用 .alert.ok，
+   老师会把"有东西被跳过"看成"一切正常"。 */
+.alert.warn {
+  background: rgba(138, 106, 0, .08);
+  color: var(--warn);
+  border: 1px solid rgba(138, 106, 0, .26);
+  border-left: 4px solid var(--warn);
+}
 
 .blocked-card { text-align: center; }
 .blocked-card h1 { font-size: 20px; margin: 10px 0 8px; }
@@ -903,6 +911,9 @@ pre {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   padding: 12px 16px 16px;
+  /* 必须定位：同教师端 .card，插件片段加载失败时的 .state-box 需要以本容器为
+     定位上下文，否则会铺满整个学生端并拦截点击，学生无法切走。 */
+  position: relative;
 }
 
 /* 插件视图内的通用块：与学生端既有卡片语言一致 */

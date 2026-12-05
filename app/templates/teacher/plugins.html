@@ -27,7 +27,7 @@
     <ul class="hint-text" style="margin:0;padding-left:18px;line-height:2">
       <li>ZIP 根目录（或一层子目录）内需有 <code>manifest.json</code></li>
       <li>入口函数：<code>create_app(ctx) -&gt; Flask</code></li>
-      <li>包上限 50MB / 2000 个条目 / 单文件 32MB / 解压后 256MB</li>
+      <li>包上限 {{ limits.package_mb }}MB / {{ limits.entries }} 个条目 / 单文件 {{ limits.entry_mb }}MB / 解压后 {{ limits.total_mb }}MB</li>
       <li>插件业务数据存插件自己的 <code>plugin.db</code>，不进主库</li>
       <li>只能使用主机已安装的依赖（内网无外网，<b>不会执行 pip</b>），缺依赖请先在服务器上装</li>
       <li>插件以服务器权限运行，请只安装可信的插件包</li>
@@ -74,7 +74,11 @@
               {% if p.views %}<div>界面：{{ p.views|join('、') }}</div>{% endif %}
               {% if p.controls %}<div>管控项：{{ p.controls }} 个</div>{% endif %}
               {% if p.apis %}<div>API：{{ p.apis|join('、') }}</div>{% endif %}
-              {% if p.permissions %}<div>权限：{{ p.permissions|join('、') }}</div>{% endif %}
+              {# 显示中文说明而不是英文权限码（students.read、audit.write 老师看不懂）；
+                 英文码放 title 里悬停可见，方便作者核对 manifest。 #}
+              {% if p.permission_labels %}
+              <div>权限：{% for lbl in p.permission_labels %}<span title="{{ p.permissions[loop.index0] }}">{{ lbl }}</span>{% if not loop.last %}、{% endif %}{% endfor %}</div>
+              {% endif %}
               {% if p.versions %}<div>历史版本：{{ p.versions|join('、') }}</div>{% endif %}
             </div>
           </td>
@@ -87,9 +91,12 @@
                 <button class="btn sm primary" data-act="enable">{% if p.retryable %}重新加载{% else %}启用{% endif %}</button>
               {% endif %}
               {% if p.can_rollback %}
-                <select class="input" data-ver style="width:96px;padding:2px 6px;font-size:12px">
+                {# 默认选中"上一个版本"而不是当前版本：默认选当前版本时点「切回」
+                   是空操作（确认框问"切回 v2.0？"而当前就是 2.0）。 #}
+                <select class="input" data-ver data-current="{{ p.version }}"
+                        style="width:96px;padding:2px 6px;font-size:12px">
                   {% for v in p.versions %}
-                  <option value="{{ v }}"{% if v == p.version %} selected{% endif %}>{{ v }}</option>
+                  <option value="{{ v }}"{% if v == p.rollback_default %} selected{% endif %}>{{ v }}</option>
                   {% endfor %}
                 </select>
                 <button class="btn sm" data-act="rollback">切回</button>

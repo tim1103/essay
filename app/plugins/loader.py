@@ -37,7 +37,10 @@ from .manifest import (
 )
 from .registry import PluginHandle
 
-IGNORE_NAMES = {"__MACOSX", ".DS_Store", "Thumbs.db"}
+# 解压时整段跳过的目录/文件名。__pycache__ 必须在这里：它不以 "." 开头，
+# 会被原样解进版本目录；旧 .pyc 与新 .py 不匹配时 Python 会优先用 .pyc，
+# 表现为"改了代码没生效"。手册 §2.2 承诺跳过它。
+IGNORE_NAMES = {"__MACOSX", ".DS_Store", "Thumbs.db", "__pycache__"}
 
 # 安装 / 启用 / 卸载是"改目录 + 改注册表"的复合操作，单进程部署下一个互斥锁足够；
 # 没有它，同 id 并发上传会同时 rmtree/copytree 同一目录。
@@ -46,6 +49,15 @@ _OP_LOCK = threading.RLock()
 
 class PluginError(Exception):
     """插件安装 / 加载失败。"""
+
+
+class DowngradeBlocked(PluginError):
+    """上传的版本比当前低，且调用方没给 ``allow_downgrade``。
+
+    单独一个子类，是为了让 API 层能返回**结构化**的 ``code="downgrade_blocked"``。
+    以前前端靠 ``err.message.indexOf('允许降级') >= 0`` 判断要不要弹二次确认，
+    与后端错误文案硬耦合 —— 后端改一个字，降级保护就静默失效。
+    """
 
 
 def _real_app(app):
@@ -155,12 +167,22 @@ def _version_lt(have: str, want: str) -> bool:
 
 
 def compare_versions(new: str, old: str | None) -> str:
-    """返回 ``new`` / ``downgrade`` / ``same`` / ``initial``。"""
+    """返回 ``new`` / ``downgrade`` / ``same`` / ``initial``。
+
+    **语义相等**（``1.0`` vs ``1.0.0``，PEP 440 下相等）也判 ``same``：以前两个方向
+    都判成 ``new``，导致降级保护形同虚设，且 ``versions/`` 下会并存两个等价版本目录，
+    教师在回滚下拉里看到两个"不同版本"却内容完全一样。
+    """
     if not old:
         return "initial"
     if str(new) == str(old):
         return "same"
-    return "downgrade" if _version_lt(str(new), str(old)) else "new"
+    if _version_lt(str(new), str(old)):
+        return "downgrade"
+    if _version_lt(str(old), str(new)):
+        return "new"
+    # 互不小于 → 语义相等
+    return "same"
 
 
 # ---------------- 解压 ----------------
@@ -179,6 +201,9 @@ def _extract_zip(zip_path: Path, dest: Path, limit_bytes: int | None = None) -> 
         raise PluginError(f"读取插件包失败：{exc}") from exc
     dest.mkdir(parents=True, exist_ok=True)
     dest_abs = os.path.abspath(dest)
+    # 写入期累计：infolist 里的 file_size 是 ZIP 头里的**声明值**，恶意包可以篡改它
+    # （声明 1 字节、实际 32MB），只校验声明值就能被 2000 × 32MB ≈ 64GB 打爆磁盘。
+    written_total = 0
     try:
         with zipfile.ZipFile(zip_path) as zf:
             infos = zf.infolist()
@@ -215,6 +240,12 @@ def _extract_zip(zip_path: Path, dest: Path, limit_bytes: int | None = None) -> 
                         written += len(chunk)
                         if written > MAX_ENTRY_BYTES:
                             raise PluginError(f"插件包内单个文件过大（{name}）")
+                        written_total += len(chunk)
+                        if written_total > MAX_TOTAL_BYTES:
+                            raise PluginError(
+                                f"插件包解压后超过 {MAX_TOTAL_BYTES // 1024 // 1024}MB"
+                                f"（实际写入 {written_total // 1024 // 1024}MB，"
+                                "ZIP 头声明的大小不可信）")
                         dst.write(chunk)
     except zipfile.BadZipFile as exc:
         raise PluginError(f"不是有效的 ZIP 包：{exc}") from exc
@@ -503,26 +534,55 @@ def _purge_modules(names) -> None:
         sys.modules.pop(name, None)
 
 
+def _plugin_status(app, pid: str) -> str:
+    """读主库 plugins.status（enabled / disabled / error）；没记录时返回空串。
+
+    install / rollback 靠它判断"老师是否明确停用过这个插件"，
+    避免升级或回滚把停用的插件悄悄启用。
+    """
+    from ..db import query_one
+
+    try:
+        row = query_one("SELECT status FROM plugins WHERE id=?", (pid,))
+    except Exception:
+        return ""
+    return str(row["status"]) if row and row["status"] else ""
+
+
+def _retire_handle(pid: str, handle) -> None:
+    """退役一个即将被替换的 handle：关连接、停线程池、解除事件订阅。
+
+    必须在**加载新版本之前**调用：``_unsubscribe_all(pid)`` 会清掉该 pid 名下的
+    全部订阅，放在加载之后会把新版本刚注册的订阅一并清掉（事件就再也不触发了）。
+
+    只做资源回收，**不碰** ``sys.modules``：新旧版本的模块名完全一样
+    （``essay_plug_<pid>.*``），清模块会把刚加载好的新模块删掉，
+    表现为"升级后请求 500"。
+    """
+    if handle is None:
+        return
+    try:
+        handle.ctx.close_db()
+    except Exception:
+        pass
+    try:
+        handle.ctx.jobs.shutdown()
+    except Exception:
+        pass
+    try:
+        from .host_api import _unsubscribe_all
+
+        _unsubscribe_all(pid)
+    except Exception:
+        pass
+
+
 def unload_plugin(app, registry, pid: str, purge_code: bool = True) -> None:
     """停止使用某插件：移出注册表并清理代码。"""
     handle = registry.remove(pid)
-    if handle is not None:
-        try:
-            handle.ctx.close_db()
-        except Exception:
-            pass
-        try:
-            handle.ctx.jobs.shutdown()
-        except Exception:
-            pass
-        try:
-            from .host_api import _unsubscribe_all
-
-            _unsubscribe_all(pid)
-        except Exception:
-            pass
-        if purge_code:
-            _purge_modules(handle.owned_modules)
+    _retire_handle(pid, handle)
+    if handle is not None and purge_code:
+        _purge_modules(handle.owned_modules)
     if purge_code:
         _purge_package(f"essay_plug_{pid}")
 
@@ -557,6 +617,7 @@ def install(app, registry, zip_path: Path, filename: str = "",
             shutil.rmtree(staging, ignore_errors=True)
         warnings: list[str] = []
         created_version_dir = False
+        loaded_ok = False
         backup: Path | None = None
         target: Path | None = None
         try:
@@ -575,7 +636,7 @@ def install(app, registry, zip_path: Path, filename: str = "",
             prev_version = current_version(app, pid)
             change = compare_versions(manifest.version, prev_version)
             if change == "downgrade" and not allow_downgrade:
-                raise PluginError(
+                raise DowngradeBlocked(
                     f"当前已安装 v{prev_version}，上传的是更低的 v{manifest.version}。"
                     "如果确实要降级，请勾选「允许降级」后重试"
                 )
@@ -588,45 +649,59 @@ def install(app, registry, zip_path: Path, filename: str = "",
                 backup = target.with_name(f".{target.name}.bak-{os.getpid()}")
                 shutil.rmtree(backup, ignore_errors=True)
                 os.replace(target, backup)
-            shutil.copytree(code_dir, target)
+            # 必须在 copytree **之前**置位：copytree 中途失败（磁盘满、权限、被杀）时
+            # target 是半成品，必须由下面的 except 清理掉；放在之后会漏清，
+            # 坏版本留在 versions/ 里，界面看不见却能出现在"可回滚版本"清单中被点到。
             created_version_dir = True
+            shutil.copytree(code_dir, target)
 
             # 插件自带的数据与日志目录不放进版本目录，避免升级时丢数据
             for extra in ("data", "logs"):
                 (_plugin_dir(app, pid) / extra).mkdir(parents=True, exist_ok=True)
 
             prev_handle = registry.get(pid)
-            try:
-                handle = _load_from(app, registry, pid, manifest.version, prev_version)
-            except PluginError:
-                # 新版本起不来：删掉新目录，恢复旧目录，旧版本继续服务
-                shutil.rmtree(target, ignore_errors=True)
-                created_version_dir = False
-                if backup is not None and backup.exists():
-                    os.replace(backup, target)
-                    backup = None
-                if prev_version:
-                    # 同版本覆盖失败时，旧代码可能已被新加载过程清出 sys.modules，
-                    # 这里从恢复后的目录重新加载一次，保证注册表里是"能跑的旧版本"。
-                    try:
-                        load_plugin(app, registry, pid, prev_version)
-                    except PluginError:
-                        pass
-                raise
+            # 停用中的插件只更新代码与 current.txt，**不加载**：否则升级/覆盖会
+            # 把它悄悄启用，老师明确关掉的功能又自己跑起来了。
+            was_disabled = _plugin_status(app, pid) == "disabled"
+            handle = None
+            if was_disabled:
+                _retire_handle(pid, prev_handle)
+            else:
+                # 必须在加载新版本**之前**退役旧 handle：_unsubscribe_all(pid) 会清掉
+                # 该 pid 名下全部订阅，放在加载之后会把新版本刚注册的订阅一并清掉。
+                _retire_handle(pid, prev_handle)
+                try:
+                    handle = _load_from(app, registry, pid, manifest.version, prev_version)
+                except PluginError:
+                    # 新版本起不来：删掉新目录，恢复旧目录，旧版本继续服务
+                    shutil.rmtree(target, ignore_errors=True)
+                    created_version_dir = False
+                    if backup is not None and backup.exists():
+                        os.replace(backup, target)
+                        backup = None
+                    if prev_version:
+                        # 同版本覆盖失败时，旧代码可能已被新加载过程清出 sys.modules，
+                        # 这里从恢复后的目录重新加载一次，保证注册表里是"能跑的旧版本"。
+                        try:
+                            load_plugin(app, registry, pid, prev_version)
+                        except PluginError:
+                            pass
+                    raise
+            loaded_ok = True
 
             _set_current(app, pid, manifest.version)
-            _emit("plugin.enabled", {"id": pid, "version": manifest.version})
-            if prev_handle is not None:
-                try:
-                    prev_handle.ctx.close_db()
-                except Exception:
-                    pass
-                # 不在这里再按 prev_handle.owned_modules 清模块：新旧版本的模块名
-                # 完全一样（essay_plug_<pid>.*），新包已经被 _load_module 从头建过，
-                # 再清一次会把**刚加载好的新模块**删掉，表现为"升级后请求 500"。
+            if not was_disabled:
+                _emit("plugin.enabled", {"id": pid, "version": manifest.version})
             if backup is not None:
                 shutil.rmtree(backup, ignore_errors=True)
                 backup = None
+            # 语义相等但写法不同的旧版本目录（1.0.0 vs 1.0）不再需要：留着会让
+            # versions/ 下并存两个等价版本，回滚下拉里出现两个"不同版本"却内容一样，
+            # 教师无法判断该切哪个。放在加载成功之后删，失败回滚时旧目录还在。
+            if change == "same" and prev_version and prev_version != manifest.version:
+                stale = _versions_dir(app, pid) / prev_version
+                if stale != target and stale.is_dir():
+                    shutil.rmtree(stale, ignore_errors=True)
             return {
                 "ok": True,
                 "manifest": manifest.to_dict(),
@@ -636,22 +711,45 @@ def install(app, registry, zip_path: Path, filename: str = "",
                 "upgraded": bool(prev_version) and change == "new",
                 "change": change,          # initial / new / same / downgrade
                 "downgraded": change == "downgrade",
+                # 停用中的插件升级后仍是停用态；调用方要按这个值写 plugins.status
+                "enabled": not was_disabled,
                 "handle": handle,
                 "warnings": warnings,
             }
-        except PluginError:
-            # 首次安装失败要清理残留：否则坏版本会留在 versions/ 里，
+        except Exception as exc:
+            # 任何失败（不只是 PluginError）都要清理干净：坏版本留在 versions/ 里，
             # 界面看不见，却能出现在"可回滚版本"清单里被点到。
-            if created_version_dir and target is not None:
+            # 非 PluginError（磁盘满、权限、copytree 中途被杀）以前完全不走清理，
+            # 会留下半成品版本目录。
+            # loaded_ok 之后才失败（_set_current / _emit 抛异常）时不能删 target：
+            # 新版本已经加载进注册表，删掉代码目录会让运行中的插件延迟 import 失败。
+            if not loaded_ok and created_version_dir and target is not None:
                 shutil.rmtree(target, ignore_errors=True)
+                created_version_dir = False
+                if backup is not None and backup.exists():
+                    # 同版本覆盖：把挪走的旧代码放回原位，别让插件变成"没有当前版本"
+                    os.replace(backup, target)
+                    backup = None
                 try:
                     parent = target.parent
                     if parent.is_dir() and not any(parent.iterdir()):
                         parent.rmdir()
                 except OSError:
                     pass
-            raise
+            if isinstance(exc, PluginError):
+                raise
+            # 包装成 PluginError：非 PluginError（磁盘满、权限、copytree 中途被杀）以前
+            # 会一路冒到 Flask 变成空白 500 页，老师完全看不到原因。带上异常类型名，
+            # 既可读又便于排查；完整 traceback 记进应用日志。
+            try:
+                app.logger.exception("安装插件时发生非预期异常（已回滚）")
+            except Exception:
+                pass
+            raise PluginError(
+                f"安装失败（{type(exc).__name__}）：{exc}") from exc
         finally:
+            if backup is not None and backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
             shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -688,11 +786,23 @@ def rollback(app, registry, pid: str, version: str) -> dict:
         if version not in list_versions(app, pid):
             raise PluginError(f"版本不存在：{version}")
         prev_version = current_version(app, pid)
+        # 停用中的插件只切 current.txt，**不加载**：回滚不该把老师关掉的功能启用。
+        was_disabled = _plugin_status(app, pid) == "disabled"
+        if was_disabled:
+            _retire_handle(pid, registry.get(pid))
+            manifest = load_manifest_file(_versions_dir(app, pid) / version)
+            _set_current(app, pid, version)
+            return {"ok": True, "version": version, "manifest": manifest.to_dict(),
+                    "enabled": False}
+        # 必须在加载目标版本**之前**退役旧 handle（见 _retire_handle 的说明）
+        _retire_handle(pid, registry.get(pid))
         handle = _load_from(app, registry, pid, version, prev_version)
         if handle.version != version:  # 加载失败已回到旧版本
             raise PluginError(f"v{version} 加载失败，仍在使用 v{prev_version}")
         _set_current(app, pid, version)
-        return {"ok": True, "version": version, "manifest": handle.manifest.to_dict()}
+        _emit("plugin.enabled", {"id": pid, "version": version})
+        return {"ok": True, "version": version, "manifest": handle.manifest.to_dict(),
+                "enabled": True}
 
 
 def uninstall(app, registry, pid: str, purge_data: bool = False) -> dict:

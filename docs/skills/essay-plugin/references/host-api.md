@@ -89,10 +89,19 @@ ctx.grades.rows(grade_id)                                     # -> [{"student_id
 ```python
 ctx.settings.get(key, default=None)   # 值以 JSON 存在插件自己的库
 ctx.settings.set(key, value)
+ctx.settings.has(key)                 # -> bool，键是否存在（教师是否显式设过）
+ctx.settings.delete(key)              # 删键，让 get() 回落到 manifest 默认值
 ctx.settings.all()                    # -> dict
 ```
 
 - 存在 `data/plugins/<id>/data/plugin.db` 的 `plugin_settings` 表，主库零感知。
+- **`get()` 在键不存在时会回落到 `manifest.controls` 里声明的 `default`**，
+  所以 `ctx.settings.get("enabled")` 直接就能读到 manifest 的默认值（不会返回 `None`）。
+  调用方显式传了非 `None` 的 `default` 时以调用方为准。
+- 想区分「老师没设过」和「老师设成了默认值」，用 `has()` 而不是判断值是否为空 ——
+  默认值本身可能是 `True` / `20` 这类非空值。
+- 「恢复默认」要用 `delete()` 删键，**不要** `set(key, "")`：
+  写了空串之后 `get(key, <manifest default>)` 会一直返回空串，默认值永远回不来。
 - 读管控项时**按 manifest 声明的类型再转一次**（`bool`/`int`/`str`），值可能是历史遗留的字符串：
 
 ```python
@@ -175,14 +184,19 @@ ctx.on("file.uploaded", handler)     # handler(payload: dict)
 
 ```python
 jid = ctx.jobs.submit(fn, *args, title="批量点评", timeout=0, **kwargs)  # -> str
-ctx.jobs.status(jid)     # {"id","title","state","progress","result","error","submitted_at","started_at","finished_at"}
+ctx.jobs.status(jid)     # {"id","title","state","progress","result","error","submitted_at","started_at","finished_at","timeout"}
 ctx.jobs.progress(0.4)   # 在任务函数里上报；不传参 = 读取
 ctx.jobs.cancel(jid)     # 只有还在排队时能取消
 ```
 
-- `state`：`queued / running / done / error`（`timeout` 只做标记，**不会** kill 函数）。
+- `state`：`queued / running / done / error / timeout`。
+  `timeout>0` 时，任务跑完后若实际耗时超过它，`state` 标为 `timeout`（而不是 `done`）。
+  同进程线程**无法被强制终止**，所以只标记状态、**不会** kill 函数 ——
+  要真正中止请在循环里查 `ctx.jobs.progress()` 或自行设超时。
 - 每插件 **2 并发**、排队上限 **50**（超了 `RuntimeError`）；只保留最近 200 条记录。
 - 任务线程结束会关闭该线程的插件连接，所以任务内部要自己 `ctx.db()` 现取。
+- 任务里 `ctx.identity` / `ctx.student` / `ctx.teacher` 都是 `None`（没有请求上下文），
+  写 `if not ctx.is_teacher: return` 会静默失效 —— 需要身份请在请求里取好再传参。
 
 ---
 
@@ -245,6 +259,10 @@ ctx.close_db()      # 宿主每个请求结束会自动调用，插件一般不�
 - **每请求现取**，不要存全局/闭包；请求结束宿主会关掉。
 - 表自己建（`CREATE TABLE IF NOT EXISTS`），建议在 `create_app()` 里建一次。
 - 写操作 `isolation_level=None`（自动提交），不需要 `commit()`。
+- **宿主已自动 `close_db()` 的三处**：① 插件 HTTP 请求结束（`proxy.dispatch`）；
+  ② 后台任务函数跑完（`_Job._run` 的 `finally`）；③ 事件处理器跑完（`_run_event` 的 `finally`）。
+  这三处都是**线程局部**的（只关当前线程自己那条连接），所以常驻线程池复用线程也不会串库。
+  插件自己新起的线程 / `threading.Timer` 里用完 `ctx.db()` 需要自行 `ctx.close_db()`。
 
 ---
 

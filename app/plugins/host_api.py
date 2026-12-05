@@ -18,6 +18,7 @@ import json
 import logging
 import logging.handlers
 import os
+import posixpath
 import sqlite3
 import threading
 import time
@@ -69,6 +70,14 @@ def _run_event(pid: str, fn, ctx, payload: dict) -> None:
     except Exception as exc:  # 事件处理器出错只记日志，绝不影响主流程
         try:
             ctx.log(f"事件处理失败：{type(exc).__name__}: {exc}", level="error")
+        except Exception:
+            pass
+    finally:
+        # 事件线程是 _EVENT_POOL 里的常驻线程（4 个），跨事件复用。
+        # 不关连接的话每个线程会一直挂着一条主库连接 + 一条插件库连接，
+        # 长期运行后连接数只增不减。close_db 只关本线程自己的连接（thread-local）。
+        try:
+            ctx.close_db()
         except Exception:
             pass
 
@@ -155,20 +164,40 @@ class _Files:
             if kind:
                 rows = [r for r in rows if r["kind"] == kind]
             return rows
-        sql = ("SELECT * FROM files WHERE status='published'"
-               " ORDER BY sent_at DESC, created_at DESC LIMIT ?")
-        rows = [_file_dict(r) for r in self._ctx._q(sql, (limit,))]
-        if class_name:
-            ids = {s["id"] for s in self._ctx._students_list(class_name, None, True)}
-            class_file_ids = {r["file_id"] for r in self._ctx._q(
-                "SELECT file_id FROM file_scope_targets WHERE target_type='class' AND target_id=?",
-                (class_name,))}
-            rows = [r for r in rows
-                    if r["bound_student_id"] in ids or r["id"] in class_file_ids
-                    or r["scope_type"] == "grade"]
+        # 过滤条件必须下推到 SQL 再 LIMIT：先 LIMIT 后过滤会静默丢数据
+        # （1 班 1 份 + 2 班 10 份时，list(class_name='高一(1)班', limit=5) 返回 0 条）。
+        # 班级可见性口径与 visibility.scope_matches 对齐：
+        #   grade          → 全年级可见
+        #   class/multi_class → 有 class 型 target 命中该班
+        #   multi_student  → 有 student 型 target 是该班学生
+        #   single         → bound_student_id 是该班学生，或有 student 型 target 是该班学生
+        #   none/group/其他 → 不命中
+        args: list = []
+        where = ["f.status='published'"]
         if kind:
-            rows = [r for r in rows if r["kind"] == kind]
-        return rows[:limit]
+            where.append("f.kind=?")
+            args.append(kind)
+        if class_name:
+            where.append(
+                "("
+                "  f.scope_type='grade'"
+                "  OR (f.scope_type='single' AND f.bound_student_id IN ("
+                "        SELECT id FROM students WHERE class_name=? AND is_active=1))"
+                "  OR (f.scope_type IN ('class','multi_class') AND EXISTS ("
+                "        SELECT 1 FROM file_scope_targets t WHERE t.file_id=f.id"
+                "          AND t.target_type='class' AND t.target_id=?))"
+                "  OR (f.scope_type IN ('multi_student','single') AND EXISTS ("
+                "        SELECT 1 FROM file_scope_targets t WHERE t.file_id=f.id"
+                "          AND t.target_type='student'"
+                "          AND t.target_id IN ("
+                "                SELECT id FROM students WHERE class_name=? AND is_active=1)))"
+                ")"
+            )
+            args.extend([class_name, class_name, class_name])
+        args.append(limit)
+        sql = ("SELECT f.* FROM files f WHERE " + " AND ".join(where)
+               + " ORDER BY f.sent_at DESC, f.created_at DESC LIMIT ?")
+        return [_file_dict(r) for r in self._ctx._q(sql, args)]
 
     def get(self, file_id: str, *, as_student: str | None = None) -> dict | None:
         """单个文件元信息。``as_student`` 给出学号时会校验该生是否可见。"""
@@ -183,9 +212,14 @@ class _Files:
         return _file_dict(row)
 
     def text(self, file_id: str) -> str:
-        """已解析的正文（纯文本类文件 / 纯文本条目）；其它格式返回空串。"""
+        """已解析的正文（纯文本类文件 / 纯文本条目）；其它格式返回空串。
+
+        只给 ``status='published'``：与 ``list()`` 口径一致。已撤回 / 已删除的文件
+        正文不该再被插件读到（否则教师撤回后插件仍能展示内容）。
+        """
         self._ctx.require("files.read")
-        row = self._ctx.main_query_one("SELECT * FROM files WHERE id=?", (file_id,))
+        row = self._ctx.main_query_one(
+            "SELECT * FROM files WHERE id=? AND status='published'", (file_id,))
         if row is None:
             return ""
         if (row["kind"] == "note" or row["fmt_key"] == "note") and row["note_body"]:
@@ -241,28 +275,44 @@ class _Grades:
                 "id": g["id"], "title": g["title"], "sent_at": g["sent_at"],
                 "unread": g["unread"], "openable": g["openable"],
             } for g in grades]
-        sql = ("SELECT id, title, sent_at, scope_type FROM grades WHERE status='published'"
-               " ORDER BY sent_at DESC LIMIT ?")
-        rows = [dict(r) for r in self._ctx._q(sql, (limit,))]
+        # 同 files.list：过滤必须下推到 SQL 再 LIMIT，否则先取前 N 条再按班筛会静默丢数据。
+        # 班级可见性口径与 visibility.scope_matches 对齐（成绩没有 bound_student_id，
+        # single 也只能靠 student 型 target 判定）：
+        #   grade            → 全年级可见
+        #   class/multi_class → 有 class 型 target 命中该班（原来漏了这条）
+        #   multi_student/single → 有 student 型 target 是该班学生
+        #   none/group/其他   → 不命中
+        args: list = []
+        where = ["g.status='published'"]
         if class_name:
-            # 按班筛：该班出现在成绩的可见范围里（按行绑定的成绩 scope_type=multi_student，
-            # 这里用"班里有学生在该成绩的可见名单里"来判定）
-            ids = {s["id"] for s in self._ctx._students_list(class_name, None, True)}
-            out = []
-            for g in rows:
-                targets = self._ctx._q(
-                    "SELECT target_type, target_id FROM grade_scope_targets WHERE grade_id=?",
-                    (g["id"],))
-                if g["scope_type"] == "grade" or any(
-                        t["target_id"] in ids for t in targets if t["target_type"] == "student"):
-                    out.append(g)
-            rows = out
-        return rows
+            where.append(
+                "("
+                "  g.scope_type='grade'"
+                "  OR (g.scope_type IN ('class','multi_class') AND EXISTS ("
+                "        SELECT 1 FROM grade_scope_targets t WHERE t.grade_id=g.id"
+                "          AND t.target_type='class' AND t.target_id=?))"
+                "  OR (g.scope_type IN ('multi_student','single') AND EXISTS ("
+                "        SELECT 1 FROM grade_scope_targets t WHERE t.grade_id=g.id"
+                "          AND t.target_type='student'"
+                "          AND t.target_id IN ("
+                "                SELECT id FROM students WHERE class_name=? AND is_active=1)))"
+                ")"
+            )
+            args.extend([class_name, class_name])
+        args.append(limit)
+        sql = ("SELECT g.id, g.title, g.sent_at, g.scope_type FROM grades g WHERE "
+               + " AND ".join(where) + " ORDER BY g.sent_at DESC LIMIT ?")
+        return [dict(r) for r in self._ctx._q(sql, args)]
 
     def rows(self, grade_id: int) -> list[dict]:
-        """某次成绩的数据行（表头 + 每行；只含已匹配学生的行）。"""
+        """某次成绩的数据行（表头 + 每行；只含已匹配学生的行）。
+
+        只给 ``status='published'``：与 ``list()`` 口径一致。草稿 / 已撤回 / 已删除的
+        成绩不该被插件读到（否则教师还没发布的数据就通过插件泄漏出去了）。
+        """
         self._ctx.require("grades.read")
-        head = self._ctx.main_query_one("SELECT * FROM grades WHERE id=?", (grade_id,))
+        head = self._ctx.main_query_one(
+            "SELECT * FROM grades WHERE id=? AND status='published'", (grade_id,))
         if head is None:
             return []
         try:
@@ -288,9 +338,19 @@ class _PluginSettings:
         self._ctx = ctx
 
     def get(self, key: str, default=None):
+        """读插件自己的设置。
+
+        键不存在时回落到 **manifest.controls 里声明的 default**（手册 §7 写的就是
+        ``ctx.settings.get("enabled")`` 直接读）。以前返回 ``None``，会把默认开启的
+        功能判成关闭。调用方显式传了 ``default`` 时以调用方为准。
+        """
         row = self._ctx.db().execute(
             "SELECT value FROM plugin_settings WHERE key=?", (key,)).fetchone()
         if row is None:
+            if default is None:
+                ctrl = next((c for c in self._ctx.manifest.controls if c.key == key), None)
+                if ctrl is not None:
+                    return ctrl.default
             return default
         try:
             return json.loads(row["value"])
@@ -303,6 +363,25 @@ class _PluginSettings:
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, json.dumps(value, ensure_ascii=False)),
         )
+
+    def delete(self, key: str) -> None:
+        """删除键，让 ``get()`` 回落到 manifest 默认值。
+
+        「清空」必须删键而不是写空串：写空串后 ``get(key, <manifest default>)``
+        会一直返回空串，默认值永远回不来。
+        """
+        self._ctx.db().execute("DELETE FROM plugin_settings WHERE key=?", (key,))
+
+    def has(self, key: str) -> bool:
+        """键是否存在（教师是否显式设过值）。
+
+        与「值是否非空」不同：清空（删键）后值会回落到 manifest 默认值，
+        可能是 ``True`` / ``20`` 这种非空值，用「值非空」判 is_set 会让
+        secret 的「清空」按钮在清空后仍然显示。
+        """
+        row = self._ctx.db().execute(
+            "SELECT 1 FROM plugin_settings WHERE key=? LIMIT 1", (key,)).fetchone()
+        return row is not None
 
     def all(self) -> dict:
         out = {}
@@ -452,6 +531,14 @@ class _Notifications:
         if not any(link.startswith(p) for p in allowed):
             self._ctx.log(f"推送 link 被丢弃（只允许本插件页面或 /view/ 预览页）：{link}", level="warn")
             return ""
+        # 纵深防御：normalize_link 已拒绝路径段里的 ".."，这里再按浏览器口径
+        # 规范化一次路径（解析 "." / ".." / 多余斜杠）后重新比对白名单。
+        # 万一将来 normalize_link 被改弱，这一层仍能拦住前缀绕过。
+        path = link.split("?", 1)[0].split("#", 1)[0]
+        norm = posixpath.normpath(path)
+        if not any(norm.startswith(p) or norm == p.rstrip("/") for p in allowed):
+            self._ctx.log(f"推送 link 被丢弃（规范化后越出白名单）：{link} → {norm}", level="warn")
+            return ""
         return link
 
     def unread_count(self, student_id: str) -> int:
@@ -557,9 +644,9 @@ class _HostInfo:
 
 class _Job:
     __slots__ = ("id", "title", "state", "submitted_at", "started_at", "finished_at",
-                 "result", "error", "progress", "future")
+                 "result", "error", "progress", "future", "timeout")
 
-    def __init__(self, job_id: str, title: str):
+    def __init__(self, job_id: str, title: str, timeout: float = 0):
         self.id = job_id
         self.title = title
         self.state = "queued"
@@ -570,6 +657,7 @@ class _Job:
         self.error = ""
         self.progress = 0.0
         self.future = None
+        self.timeout = timeout
 
     def to_dict(self) -> dict:
         return {
@@ -578,6 +666,7 @@ class _Job:
             "result": self.result, "error": self.error,
             "submitted_at": self.submitted_at,
             "started_at": self.started_at, "finished_at": self.finished_at,
+            "timeout": self.timeout,
         }
 
 
@@ -611,16 +700,25 @@ class _Jobs:
         return self._pool
 
     def submit(self, fn, *args, title: str = "", timeout: int = 0, **kwargs) -> str:
-        """提交一个后台任务，返回 job_id（前端拿它轮询 ctx.jobs.status）。"""
+        """提交一个后台任务，返回 job_id（前端拿它轮询 ctx.jobs.status）。
+
+        ``timeout`` > 0 时，任务跑完后若实际耗时超过它，``state`` 标为 ``timeout``
+        （而不是 ``done``）。同进程线程**无法被强制终止**，所以只标记状态、不 kill 函数；
+        插件要真正中止，应在循环里检查 ``ctx.jobs.progress()`` 或自行设超时。
+        """
         if not callable(fn):
             raise TypeError("ctx.jobs.submit 的第一个参数必须是可调用对象")
+        try:
+            timeout_s = float(timeout or 0)
+        except (TypeError, ValueError):
+            timeout_s = 0.0
         with self._lock:
             pending = sum(1 for j in self._jobs.values() if j.state in ("queued", "running"))
             if pending >= self.MAX_PENDING:
                 raise RuntimeError(f"后台任务过多（{pending}），请稍后再试")
             self._seq += 1
             job_id = f"{self._ctx.id}-{int(time.time())}-{self._seq}"
-            job = _Job(job_id, title or getattr(fn, "__name__", "job"))
+            job = _Job(job_id, title or getattr(fn, "__name__", "job"), timeout_s)
             self._jobs[job_id] = job
             # 只保留最近 200 条，避免长跑进程内存无限增长
             if len(self._jobs) > 200:
@@ -644,6 +742,14 @@ class _Jobs:
         finally:
             job.finished_at = time.time()
             self._local.job_id = None
+            # timeout 只标注状态（线程无法被强制终止）：正常跑完但超时的任务
+            # 标成 timeout 而不是 done，前端与手册 §6.14 才对得上。
+            if job.timeout > 0 and job.state == "done":
+                elapsed = job.finished_at - (job.started_at or job.finished_at)
+                if elapsed > job.timeout:
+                    job.state = "timeout"
+                    job.error = (job.error + "；" if job.error else "") + \
+                        f"耗时 {elapsed:.2f}s 超过 timeout={job.timeout}s（函数已跑完，仅标记状态）"
             try:
                 # 任务线程自己的连接由本线程持有，任务结束就关掉，避免线程复用时串库
                 self._ctx.close_db()
@@ -911,6 +1017,14 @@ class PluginContext:
         name = str(name or "").strip()
         if not name:
             raise ValueError("expose_api 的 API 名不能为空")
+        # 请求期也要对账：加载期由 loader._check_api_declarations 拦，但插件可以在
+        # 请求处理函数里再调 expose_api 绕过那道检查，把任意未声明的函数挂到
+        # handle.apis 上给别的插件调用 —— manifest 声明就形同虚设了。
+        declared = {a.name for a in self.manifest.apis}
+        if name not in declared:
+            raise ValueError(
+                f"API「{name}」未在 manifest.apis 里声明"
+                f"（已声明：{'、'.join(sorted(declared)) or '无'}）")
         if name in self._pending_apis:
             # 以前是静默后者覆盖前者，作者完全不知道自己的 API 被顶掉了
             raise ValueError(f"API「{name}」重复暴露（同一插件内 API 名必须唯一）")
@@ -1076,18 +1190,36 @@ def _file_dict(row, extra: dict | None = None) -> dict:
 
 
 def _make_logger(path: Path) -> logging.Logger:
-    """给每个插件一个独立的日志文件（5MB × 3 轮转，避免无限增长）。"""
+    """给每个插件一个独立的日志文件（5MB × 3 轮转，避免无限增长）。
+
+    每次调用都**重建** handler：以前用 ``if not logger.handlers`` 复用旧 handler，
+    卸载重装 / 清空日志（文件被 unlink）后 handler 仍指向**已删除的 inode**，
+    新日志全部写进黑洞，教师端「日志」页永远是空的。
+    """
     logger = logging.getLogger(f"essay.plugin.{path.parent.parent.name}")
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    if not logger.handlers:
+    for old in list(logger.handlers):
+        logger.removeHandler(old)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            handler = logging.handlers.RotatingFileHandler(
-                path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
-            handler.setFormatter(logging.Formatter(
-                "%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
-            logger.addHandler(handler)
-        except OSError:
-            logger.addHandler(logging.NullHandler())
+            old.close()
+        except Exception:
+            pass
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
+        logger.addHandler(handler)
+    except OSError:
+        logger.addHandler(logging.NullHandler())
     return logger
+
+
+def reset_plugin_logger(pid: str, path: Path) -> None:
+    """日志文件被外部删除（教师点「清空日志」）后调用：重建 handler。
+
+    不重建的话 RotatingFileHandler 还握着已删除文件的句柄，新日志写不进磁盘。
+    """
+    _make_logger(path)

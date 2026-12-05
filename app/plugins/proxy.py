@@ -156,9 +156,14 @@ def _role_error(handle, sub: str, identity: dict) -> str:
     宿主层面的强制保护：插件作者声明了 teacher_views / student_views，
     就意味着"这个入口只给对应角色看"。插件自己漏判时，这里兜住。
 
-    匹配规则：**前缀匹配**，并且取最长的那条视图。
+    匹配规则：**前缀匹配**（根路径 ``/`` 除外，只精确匹配），并且取最长的那条视图。
     早期实现是精确匹配，学生访问教师视图的子路径（``/plug/x/dash/detail``）
     会绕过检查直接 200 —— 这是实打实的越权。
+
+    根路径特殊处理：``vp.rstrip("/") + "/"`` 在 ``vp == "/"`` 时会退化成 ``"/"``，
+    于是 ``path.startswith("/")`` 对**任何**路径都成立 —— 声明一个
+    ``path: "/"`` 的教师视图会让插件自己的全部 API（含学生端 API）都变成教师专属，
+    与手册 §5.1「未声明的路径不限制」相悖。所以根路径只匹配它自己。
     """
     if not handle:
         return ""
@@ -175,7 +180,7 @@ def _role_error(handle, sub: str, identity: dict) -> str:
 
     matched = [
         (vp, vrole) for vp, vrole in candidates
-        if path == vp or path.startswith(vp.rstrip("/") + "/")
+        if path == vp or (vp != "/" and path.startswith(vp.rstrip("/") + "/"))
     ]
     if not matched:
         return ""
