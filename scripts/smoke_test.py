@@ -295,8 +295,33 @@ port = 8123
     j = r.get_json() or {}
     check("解析表头", j.get("header") == ["学号", "姓名", "语文", "数学"], j.get("header"))
     check("匹配 2 行", j.get("matched") == 2, j.get("matched"))
+
+    print("\n[7.5] 成绩按行绑定：重复绑定拒绝 / 改绑 / 发布忽略前端范围")
+    # 改绑只允许在草稿态完成；已发布后再改绑会让学生端范围与底表不一致
+    unbound = None
+    for it in (j.get("rows") or []):
+        if not it["student_id"]:
+            unbound = it["id"]
+    check("存在未匹配行", unbound is not None)
+    r = teacher.patch(f"/api/grade-rows/{unbound}/bind", json={"_csrf": csrf(teacher), "student_id": "2023001"})
+    check("重复绑定被拒", r.status_code == 400, r.status_code)
+    r = teacher.patch(f"/api/grade-rows/{unbound}/bind", json={"_csrf": csrf(teacher), "student_id": "2023003"})
+    check("手动改绑成功", r.status_code == 200, r.get_data(as_text=True)[:120])
+    r = teacher.post("/api/grades/parse", json={"_csrf": csrf(teacher), "grade_id": gid_grade,
+                                                "sheet": "期中", "header_rows": 1})
+    check("草稿态可重新解析", r.status_code == 200, r.get_data(as_text=True)[:120])
+    rebind_row = None
+    for it in (r.get_json() or {}).get("rows", []):
+        if len(it.get("cells") or []) > 1 and it["cells"][1] == "查无此人":
+            rebind_row = it
+    check("重新解析保留手工改绑", bool(rebind_row) and rebind_row["student_id"] == "2023003",
+          rebind_row and rebind_row.get("student_id"))
+
     r = teacher.post(f"/api/grades/{gid_grade}/confirm", json={"_csrf": csrf(teacher), "scope": {"type": "grade", "ids": []}})
+    j = r.get_json() or {}
     check("确认发布成绩", r.status_code == 200, r.get_data(as_text=True)[:120])
+    check("按行绑定发布（忽略前端范围）", j.get("visible") == 3 and j.get("bound") == 3, j)
+    check("可见人数文案与实际一致", "3 名学生可查看本人成绩" in (j.get("message") or ""), j.get("message"))
 
     r = stu.get("/grades")
     check("成绩入口 302→列表", r.status_code == 302)
@@ -309,28 +334,18 @@ port = 8123
     j = r.get_json() or {}
     check("my-row 只返回本人", j.get("row") and j["row"][0] == "2023001" and "75" not in json.dumps(j, ensure_ascii=False), j)
 
-    print("\n[7.5] 成绩按行绑定：重复绑定拒绝 / 改绑 / 发布忽略前端范围")
-    rows_api = (teacher.get(f"/api/grades/{gid_grade}/sheets").get_json() or {})
-    # 找到未匹配行（查无此人），改绑到 2023001（已有一行绑定该生）→ 应被拒绝
-    unbound = None
-    for it in (teacher.post("/api/grades/parse", json={"_csrf": csrf(teacher), "grade_id": gid_grade,
-                                                       "sheet": "期中", "header_rows": 1}).get_json() or {}).get("rows", []):
-        if not it["student_id"]:
-            unbound = it["id"]
-    check("存在未匹配行", unbound is not None)
-    r = teacher.patch(f"/api/grade-rows/{unbound}/bind", json={"_csrf": csrf(teacher), "student_id": "2023001"})
-    check("重复绑定被拒", r.status_code == 400, r.status_code)
-    r = teacher.patch(f"/api/grade-rows/{unbound}/bind", json={"_csrf": csrf(teacher), "student_id": "2023003"})
-    check("手动改绑成功", r.status_code == 200, r.get_data(as_text=True)[:120])
-
     # v1.4.0 起成绩发布不再读前端 scope，而是按已匹配行绑定学生本人。
     # 这里故意传一个“single”范围，验证它被忽略：三行分别绑定 3 名学生，可见 3 人。
     r = teacher.post(f"/api/grades/{gid_grade}/confirm",
                      json={"_csrf": csrf(teacher), "scope": {"type": "single", "ids": ["2023003"]}})
     j = r.get_json() or {}
-    check("按行绑定发布成功（忽略前端范围）",
-          r.status_code == 200 and j.get("visible") == 3 and j.get("bound") == 3, j)
-    check("可见人数文案与实际一致", "3 名学生可查看本人成绩" in (j.get("message") or ""), j.get("message"))
+    check("已发布不可重复发布", r.status_code == 400, j)
+    check("已发布后拒绝重新解析",
+          teacher.post("/api/grades/parse", json={"_csrf": csrf(teacher), "grade_id": gid_grade,
+                                                  "sheet": "期中", "header_rows": 1}).status_code == 400)
+    check("已发布后拒绝改绑",
+          teacher.patch(f"/api/grade-rows/{unbound}/bind",
+                        json={"_csrf": csrf(teacher), "student_id": "2023001"}).status_code in (400, 404))
     gr = conn.execute("SELECT scope_type FROM grades WHERE id=?", (gid_grade,)).fetchone()
     check("权限按行绑定落库", gr and gr[0] == "multi_student", gr)
 
@@ -377,7 +392,8 @@ port = 8123
     r = teacher.post(f"/api/files/{file_id_pending}/withdraw", json={"_csrf": csrf(teacher)})
     check("撤回成功", r.status_code == 200)
     r = stu.get(f"/view/{file_id_pending}")
-    check("撤回后学生不可见", "暂不可查看" in r.get_data(as_text=True) or r.status_code == 302, r.status_code)
+    check("撤回后学生不可见",
+          r.status_code == 302 or "内容不存在或已撤回" in r.get_data(as_text=True), r.status_code)
     r = teacher.post(f"/api/files/{file_id_pending}/withdraw", json={"_csrf": csrf(teacher)})
     check("重复撤回被拒（终态）", r.status_code == 400, r.status_code)
     r = teacher.post(f"/api/files/{file_id_bound}/delete", json={"_csrf": csrf(teacher)})

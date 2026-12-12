@@ -116,7 +116,9 @@ def match_grade_row(raw: dict, roster) -> dict:
                 return {"status": "matched", "student_id": narrowed[0]["id"], "note": "姓名+班级匹配"}
             if len(narrowed) > 1:
                 return {"status": "dup_name", "student_id": None, "note": "姓名+班级仍有重名"}
-            hits = narrowed or hits
+            # 班级收窄为空：填写的班级与系统不一致。绝不能回退成「仅按姓名匹配」——
+            # 那会把高一(2)班的学生成绩发给高一(1)班的同名同学。
+            return {"status": "conflict", "student_id": None, "note": "班级不一致，请核对"}
         if len(hits) == 1:
             return {"status": "matched", "student_id": hits[0]["id"], "note": "姓名匹配"}
         if len(hits) > 1:

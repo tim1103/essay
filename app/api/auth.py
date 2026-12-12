@@ -14,6 +14,14 @@ from ..utils import now_iso
 bp = Blueprint("auth", __name__)
 
 
+def _next_url(default: str) -> str:
+    """登录后的站内跳转目标：只接受单个 / 开头的相对路径。"""
+    nxt = (request.args.get("next") or request.form.get("next") or "").strip()
+    if nxt.startswith("/") and not nxt.startswith("//") and "\\" not in nxt:
+        return nxt
+    return default
+
+
 @bp.get("/login")
 def login():
     if current_student():
@@ -38,7 +46,7 @@ def login_post():
     session.permanent = True
     if student["must_change_pw"]:
         return redirect(url_for("auth.change_password"))
-    return redirect(url_for("student.home"))
+    return redirect(_next_url(url_for("student.home")))
 
 
 @bp.get("/teacher/login")
@@ -64,7 +72,7 @@ def teacher_login_post():
     audit("teacher_login", f"教师 {username} 登录")
     if row["must_change_pw"]:
         return redirect(url_for("auth.change_password"))
-    return redirect(url_for("teacher.dashboard"))
+    return redirect(_next_url(url_for("teacher.dashboard")))
 
 
 @bp.get("/change-password")

@@ -115,7 +115,7 @@ def main():
 
     print("\n[PDF.js 前端资源]")
     vendor = os.path.join(BASE, "app", "static", "vendor", "pdfjs")
-    for name in ("pdf.min.js", "pdf.worker.min.js"):
+    for name in ("pdf.js", "pdf.worker.js"):
         path = os.path.join(vendor, name)
         size = os.path.getsize(path) if os.path.exists(path) else 0
         say(OK if size > 100_000 else BAD,

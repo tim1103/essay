@@ -26,7 +26,7 @@
 
     if (act === 'rename') {
       var m = T.modal('<h3>重命名文件夹</h3><label class="field"><span>名称</span>' +
-        '<input id="fn" value="' + name + '"></label>' +
+        '<input id="fn" value="' + T.esc(name) + '"></label>' +
         '<div class="modal-foot"><button class="btn" data-act="cancel">取消</button>' +
         '<button class="btn primary" data-act="save">保存</button></div>');
       m.el.querySelector('[data-act=cancel]').addEventListener('click', function () { m.close(); });

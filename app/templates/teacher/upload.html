@@ -125,7 +125,7 @@
       <div class="up-filerow"><div class="up-meta"><span>暂存列表为空，先添加文件</span></div></div>
     </div>
     <details class="up-help"><summary>识别不到或重名怎么办？</summary>
-      <div class="hb">识别不到、或多人重名/冲突的文件不会误发，先标为「待确认」。第 3 步可逐个设为公共资料、改绑学生，或暂留教师端。</div>
+      <div class="hb">识别不到、或多人重名/冲突的文件不会误发，先标为「待确认」。第 3 步可逐个改成公共资料、改绑学生；未识别的文件将设为仅教师可见，可逐个修改。</div>
     </details>
   </section>
 
@@ -153,7 +153,7 @@
     </div>
     <div class="toolbar" style="margin-top:14px">
       <button class="btn sm" id="btn-apply-selected">将勾选文件设为公共资料</button>
-      <span class="hint-text">勾选中识别不准的文件，可一键改为公共资料（全班可见）</span>
+      <span class="hint-text">勾选识别不准的文件，可一键改为公共资料（全年级可见）</span>
     </div>
   </section>
 
@@ -166,7 +166,7 @@
       <div class="sep"></div>
       <div class="item warn"><b id="sum-todo">0</b> 份待你决定</div>
       <div class="sep"></div>
-      <div class="item" style="color:var(--muted)">默认设为公共资料，全班可见</div>
+      <div class="item" style="color:var(--muted)">未识别收件人的文件将设为仅教师可见，可逐个修改</div>
     </div>
     <div class="up-sec">已自动绑定（无需操作）</div>
     <div class="up-filelist" id="auto-bound"></div>
@@ -176,7 +176,7 @@
       <label>搜索并选择接收学生（可多选）</label>
       <input type="search" class="up-search" id="student-search" placeholder="输入姓名或学号搜索，如 王五 或 20260103">
       <div class="up-chips" id="student-chips"></div>
-      <p class="hint-text" style="margin:8px 0 0">选中的学生将作为该文件第 3 个选项「改绑学生」的接收人。</p>
+      <p class="hint-text" style="margin:8px 0 0">选中的学生将作为该文件「改绑学生」选项的接收人。</p>
     </div>
     <div class="up-folder">
       <div class="up-sec">目标文件夹</div>
@@ -196,12 +196,12 @@
     <p class="lead">这批文件都不针对个人，统一决定谁可以看到。</p>
     <div class="up-summary">
       <div class="item"><b id="sum-public">0</b> 份公共资料</div><div class="sep"></div>
-      <div class="item" style="color:var(--muted)" id="scope-current">当前范围：全班可见</div>
+      <div class="item" style="color:var(--muted)" id="scope-current">当前范围：全年级</div>
     </div>
     <div class="up-sec">发布范围</div>
     <div class="up-scopes" id="scope-cards">
-      <div class="up-scope" data-scope="teacher"><div><b>仅教师</b><span>学生暂不可见，稍后再设</span></div></div>
-      <div class="up-scope on" data-scope="grade"><div><b>全班可见</b><span>所有学生都能看到</span></div></div>
+      <div class="up-scope" data-scope="none"><div><b>仅教师</b><span>学生暂不可见，稍后再设</span></div></div>
+      <div class="up-scope on" data-scope="grade"><div><b>全年级可见</b><span>全年级学生都能看到</span></div></div>
       <div class="up-scope" data-scope="class"><div><b>指定班级</b><span>只发给选中的班级</span></div></div>
       <div class="up-scope" data-scope="multi_student"><div><b>指定学生</b><span>逐个勾选接收人</span></div></div>
     </div>

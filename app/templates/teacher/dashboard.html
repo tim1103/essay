@@ -14,7 +14,7 @@
   <div class="stat span-4 {% if unread_students %}warn{% endif %}">
     <div class="label">有未读内容的学生</div>
     <div class="value">{{ unread_students }}<small>人</small></div>
-    <div class="foot">在册 {{ stats.students }} 人 · 今日打开 {{ stats.views_today }} 次</div>
+    <div class="foot">在册 {{ stats.students }} 人 · 今日 {{ stats.views_today }} 份资料被打开</div>
   </div>
   <div class="stat span-4 {% if disk.used_pct > 85 %}warn{% elif disk.used_pct < 60 %}ok{% endif %}">
     <div class="label">数据盘剩余</div>

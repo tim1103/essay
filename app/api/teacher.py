@@ -12,7 +12,8 @@ from ..folders import build_tree, flatten, path_of
 from ..matching import MATCH_LABEL
 from ..security import current_teacher, teacher_required
 from ..settings_resolver import DEFAULTS, KEY_META, effective_settings, scope_rows
-from ..stats import class_summary, grade_rows, personal_rows, public_rows
+from ..stats import (class_summary, grade_rows, personal_rows, public_rows,
+                     validate_date_range)
 from ..utils import FORMAT_LABEL, human_size, now_iso
 from ..visibility import REASON_TEXT, SCOPE_LABEL, bulk_unread_counts
 
@@ -66,7 +67,9 @@ def _plugin_teacher_views() -> list[dict]:
     for handle, view in registry.teacher_views():
         if view.visible_control:
             try:
-                if not handle.ctx.settings.get(view.visible_control, True):
+                ctrl = next((c for c in handle.manifest.controls if c.key == view.visible_control), None)
+                default = ctrl.default if ctrl is not None else True
+                if not handle.ctx.settings.get(view.visible_control, default):
                     continue
             except Exception:
                 pass
@@ -97,8 +100,8 @@ def dashboard():
         "today": scalar("SELECT COUNT(*) FROM files WHERE status='published' AND substr(sent_at,1,10)=?", (today,), default=0)
         + scalar("SELECT COUNT(*) FROM grades WHERE status='published' AND substr(sent_at,1,10)=?", (today,), default=0),
         "views_today": scalar("SELECT COUNT(*) FROM file_views WHERE substr(last_open,1,10)=?", (today,), default=0),
-        "recycle": scalar("SELECT COUNT(*) FROM files WHERE status='deleted'"),
-        "convert_failed": scalar("SELECT COUNT(*) FROM files WHERE preview_status='failed'"),
+        "recycle": scalar("SELECT COUNT(*) FROM files WHERE status='deleted' AND purged=0"),
+        "convert_failed": scalar("SELECT COUNT(*) FROM files WHERE preview_status='failed' AND status<>'deleted'"),
         "convert_pending": convert.pending_count(),
     }
     try:
@@ -115,7 +118,7 @@ def dashboard():
     recent_fail = query("SELECT * FROM sso_logs WHERE reason<>'OK' ORDER BY id DESC LIMIT 5")
     recent_audit = query("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 8")
     failed_files = query(
-        "SELECT id, title, preview_error FROM files WHERE preview_status='failed' AND status='published' ORDER BY created_at DESC LIMIT 5"
+        "SELECT id, title, preview_error FROM files WHERE preview_status='failed' AND status<>'deleted' ORDER BY created_at DESC LIMIT 5"
     )
 
     # 待处理文件（自动识别未解决 → 仅教师可见）
@@ -291,11 +294,16 @@ def files():
     except ValueError:
         page = 1
     per_page = 50
+    try:
+        folder_id_int = int(folder) if folder and folder != "root" else None
+    except (TypeError, ValueError):
+        return render_template("error.html", title="参数不合法", message="文件夹参数必须是数字。"), 400
 
     where = ["f.kind='file'"]
     args: list = []
     if status == "pending":
-        where.append("f.status='published' AND f.scope_type='none'")
+        where.append("f.status='published' AND f.scope_type='none'"
+                     " AND IFNULL(f.match_status,'') IN ('unmatched','dup_name','multi_match','conflict')")
     elif status and status != "all":
         where.append("f.status=?")
         args.append(status)
@@ -306,9 +314,9 @@ def files():
         where.append("f.folder_id IS NULL")
     elif folder:
         where.append("f.folder_id=?")
-        args.append(int(folder))
+        args.append(folder_id_int)
     if convert == "failed":
-        where.append("f.preview_status='failed'")
+        where.append("f.preview_status='failed' AND f.status<>'deleted'")
     if q:
         where.append("(f.title LIKE ? OR IFNULL(f.orig_name,'') LIKE ?)")
         args += [f"%{q}%", f"%{q}%"]
@@ -366,7 +374,7 @@ def files():
 
     # 顶部 KPI
     published_n = scalar("SELECT COUNT(*) FROM files WHERE status='published' AND kind='file'", default=0)
-    convert_failed = scalar("SELECT COUNT(*) FROM files WHERE preview_status='failed'", default=0)
+    convert_failed = scalar("SELECT COUNT(*) FROM files WHERE preview_status='failed' AND status<>'deleted'", default=0)
     unread_map = bulk_unread_counts()
     unread_students = sum(1 for v in unread_map.values() if v > 0)
     # 平均打开率（按人数）：所有已发布文件里，可见配对中打开过的占比
@@ -389,11 +397,12 @@ def files():
     # 班级汇总（复用 stats.class_summary）
     class_cards = class_summary()
     folder_names = {r["id"]: r["name"] for r in query("SELECT id, name FROM folders")}
+    targets_map = {fid: "|".join(t["target_id"] for t in rows_) for fid, rows_ in targets_by_file.items()}
     page_count = max(1, (total + per_page - 1) // per_page)
     return render_template(
         "teacher/files.html", active="files", rows=rows, display_groups=display_groups, status=status, scope=scope,
         folder=folder, convert=convert, q=q, page=page, page_count=page_count, total=total,
-        match_label=MATCH_LABEL,
+        match_label=MATCH_LABEL, targets_map=targets_map,
         flat=flatten(build_tree()), folder_names=folder_names, scope_label=SCOPE_LABEL,
         students=all_students,
         classes=[r["class_name"] for r in query(
@@ -476,8 +485,19 @@ def grades_new():
 @teacher_required
 def notes():
     rows = query("SELECT * FROM files WHERE kind='note' AND status<>'deleted' ORDER BY created_at DESC")
+    note_ids = [r["id"] for r in rows]
+    targets_map: dict = {}
+    if note_ids:
+        marks = ",".join("?" for _ in note_ids)
+        for t in query(
+            f"SELECT file_id, target_type, target_id FROM file_scope_targets WHERE file_id IN ({marks})",
+            note_ids,
+        ):
+            targets_map.setdefault(t["file_id"], []).append(t["target_id"])
+    targets_map = {k: "|".join(v) for k, v in targets_map.items()}
     return render_template(
         "teacher/notes.html", active="notes", rows=rows, flat=flatten(build_tree()), scope_label=SCOPE_LABEL,
+        targets_map=targets_map,
         classes=[r["class_name"] for r in query(
             "SELECT DISTINCT class_name FROM students WHERE class_name<>'' ORDER BY class_name")],
         students=[dict(r) for r in query("SELECT id, name, class_name FROM students WHERE is_active=1 ORDER BY class_name, id")],
@@ -494,6 +514,9 @@ def stats_page():
     date_to = request.args.get("to") or ""
     sid = request.args.get("student") or ""
     cls = request.args.get("class") or ""
+    date_err = validate_date_range(date_from, date_to)
+    if date_err:
+        return render_template("error.html", title="日期不合法", message=date_err), 400
     if tab == "public":
         rows = public_rows(date_from, date_to, sid, cls)
     elif tab == "grades":
@@ -531,12 +554,6 @@ def _source_label(src: str) -> str:
         return "默认（未设置）"
     if src == "global":
         return "全局默认"
-    if src.startswith("class:"):
-        return "班级 · " + src[6:]
-    if src.startswith("group:"):
-        return "小组 · " + src[6:]
-    if src.startswith("student:"):
-        return "学生本人（覆盖）"
     return src
 
 
@@ -677,7 +694,7 @@ def plugin_view(pid: str, key: str):
 def recycle():
     rows = query(
         "SELECT f.*, s.name AS stu_name FROM files f LEFT JOIN students s ON s.id=f.bound_student_id"
-        " WHERE f.status='deleted' ORDER BY f.deleted_at DESC"
+        " WHERE f.status='deleted' AND f.purged=0 ORDER BY f.deleted_at DESC"
     )
     total_size = sum(r["size"] or 0 for r in rows)
     folder_names = {r["id"]: r["name"] for r in query("SELECT id, name FROM folders")}

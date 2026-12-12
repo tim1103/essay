@@ -76,6 +76,7 @@
   /* ---------------- 渲染：步骤 1 文件列表 ---------------- */
   function renderStage() {
     $('stage-count').textContent = items.length;
+    $('btn-confirm').textContent = '确认上传（' + items.length + '）';
     if (!items.length) {
       $('stage-list').innerHTML = '<div class="up-filerow"><div class="up-meta"><span>暂存列表为空，先添加文件</span></div></div>';
       return;
@@ -99,10 +100,11 @@
     $('match-body').innerHTML = items.map(function (it) {
       var who = it.student_id ? esc(it.student_id + ' ' + (it.student_name || '')) : '—';
       var sel = '<input type="checkbox" data-sel="' + esc(it.id) + '"' + (selected[it.id] ? ' checked' : '') + '>';
-      if (mode === 'auto' && !isMatched(it)) {
-        sel = '<select class="input input-sm" data-rebind="' + esc(it.id) + '"><option value="">—</option>' +
+      if (mode === 'auto') {
+        sel += ' <select class="input input-sm" data-rebind="' + esc(it.id) + '"><option value="">—</option>' +
           (D.students || []).map(function (s) {
-            return '<option value="' + esc(s.id) + '">' + esc(s.name + ' · ' + s.id) + '</option>';
+            return '<option value="' + esc(s.id) + '"' + (it.student_id === s.id ? ' selected' : '') + '>' +
+              esc(s.name + ' · ' + s.id) + '</option>';
           }).join('') + '</select>';
       }
       return '<tr data-id="' + esc(it.id) + '">' +
@@ -134,7 +136,7 @@
       $('todo-list').innerHTML = '<div class="up-autorow"><div class="up-meta"><span>没有待确认文件，全部已自动匹配。</span></div></div>';
     } else {
       $('todo-list').innerHTML = td.map(function (it) {
-        var d = decisions[it.id] || { choice: 'public', studentIds: [] };
+        var d = decisions[it.id] || { choice: 'teacher', studentIds: [] };
         function opt(key, title, sub, sug) {
           return '<div class="up-opt' + (d.choice === key ? ' on' : '') + '" data-opt="' + key + '" data-item="' + esc(it.id) + '">' +
             '<b>' + title + '</b><span>' + sub + '</span>' + (sug ? '<span class="sug">' + sug + '</span>' : '') + '</div>';
@@ -148,9 +150,9 @@
           '<b title="' + esc(it.orig_name) + '">' + esc(it.orig_name) + '</b>' +
           '<span class="meta">' + esc(it.size_text || '') + '</span></div>' +
           '<div class="up-opts">' +
-          opt('public', '设为公共资料', '全班可见', '默认') +
+          opt('public', '设为公共资料', '全年级可见', '') +
           opt('student', '改绑学生', bound ? '→ ' + esc(bound) : '只发给指定同学') +
-          opt('teacher', '仅教师暂存', '暂不发布，稍后处理') +
+          opt('teacher', '仅教师可见', '学生暂不可见，可稍后处理', '默认') +
           '</div></div>';
       }).join('');
     }
@@ -159,12 +161,15 @@
 
   var pickerFor = null;  // 当前展开「改绑学生」的 itemId
   function syncStudentPicker() {
-    // 找出所有选了 student 的待确认文件；为每个单独配置接收人。这里用统一的搜索区服务当前展开项。
     var anyStudent = Object.keys(decisions).some(function (k) { return decisions[k].choice === 'student'; });
     $('student-picker').hidden = !anyStudent;
-    if (anyStudent && !pickerFor) {
+    if (!anyStudent) { pickerFor = null; return; }
+    if (!pickerFor || !(decisions[pickerFor] && decisions[pickerFor].choice === 'student')) {
       pickerFor = Object.keys(decisions).filter(function (k) { return decisions[k].choice === 'student'; })[0];
     }
+    var cur = items.filter(function (x) { return x.id === pickerFor; })[0];
+    var label = $('student-picker').querySelector('label');
+    if (label && cur) label.textContent = '为「' + cur.orig_name + '」选择接收学生（可多选）';
     renderStudentChips();
   }
   function renderStudentChips() {
@@ -182,7 +187,7 @@
 
   function renderStep3Pub() {
     $('sum-public').textContent = items.length;
-    var label = { teacher: '仅教师', grade: '全班可见', class: '指定班级', multi_student: '指定学生' }[pubScope.type] || '全班可见';
+    var label = { none: '仅教师', grade: '全年级', class: '指定班级', multi_student: '指定学生' }[pubScope.type] || '全年级';
     $('scope-current').textContent = '当前范围：' + label;
     Array.prototype.forEach.call(document.querySelectorAll('#scope-cards .up-scope'), function (c) {
       c.classList.toggle('on', c.getAttribute('data-scope') === pubScope.type);
@@ -254,6 +259,14 @@
   });
 
   /* ---------------- 添加文件 ---------------- */
+  var busy = 0;
+  window.addEventListener('beforeunload', function (e) {
+    if (!busy) return undefined;
+    e.preventDefault();
+    e.returnValue = '文件正在上传，离开会中断上传，确定要离开吗？';
+    return e.returnValue;
+  });
+
   function uploadFiles(fileList) {
     if (!fileList || !fileList.length) return;
     var fd = new FormData();
@@ -261,6 +274,7 @@
     fd.append('mode', mode);
     Array.prototype.forEach.call(fileList, function (f) { fd.append('files', f); });
     T.toast('正在上传 ' + fileList.length + ' 个文件…', 'ok');
+    busy++;
     fetch('/api/upload-session/add', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'fetch' },
@@ -278,7 +292,8 @@
         }
         T.toast(msg, res.j.skipped && res.j.skipped.length ? 'err' : 'ok');
       })
-      .catch(function (e) { T.toast(e.message, 'err'); });
+      .catch(function (e) { T.toast(e.message, 'err'); })
+      .finally(function () { busy = Math.max(0, busy - 1); });
   }
   var dropzone = $('dropzone'), input = $('file-input');
   dropzone.addEventListener('click', function (e) { if (e.target.tagName !== 'INPUT') input.click(); });
@@ -315,18 +330,29 @@
     if (!c) return;
     var m = c.getAttribute('data-mode');
     if (m === mode) return;
-    mode = m;
-    Array.prototype.forEach.call(document.querySelectorAll('#mode-seg .up-choice'), function (x) {
-      x.classList.toggle('on', x.getAttribute('data-mode') === mode);
-    });
-    T.api('POST', '/api/upload-session/parse', { token: token, mode: mode })
-      .then(function (j) {
-        items = j.items || [];
-        selected = {}; decisions = {}; pickerFor = null;
-        renderStage(); renderMatch();
-        T.toast(mode === 'auto' ? '已重新自动识别' : '已切换为公共资料模式', 'ok');
-      })
-      .catch(function (err) { T.toast(err.message, 'err'); });
+    function applyMode() {
+      mode = m;
+      Array.prototype.forEach.call(document.querySelectorAll('#mode-seg .up-choice'), function (x) {
+        x.classList.toggle('on', x.getAttribute('data-mode') === mode);
+      });
+      T.api('POST', '/api/upload-session/parse', { token: token, mode: mode })
+        .then(function (j) {
+          items = j.items || [];
+          selected = {}; decisions = {}; pickerFor = null;
+          renderStage(); renderMatch();
+          T.toast(mode === 'auto' ? '已重新自动识别' : '已切换为公共资料模式', 'ok');
+        })
+        .catch(function (err) { T.toast(err.message, 'err'); });
+    }
+    if (Object.keys(decisions).length) {
+      T.confirm({
+        title: '切换识别方式',
+        text: '切换后第 3 步已做的全部决定将被清空，需要重新设置。',
+        note: '已暂存的文件不会丢失。', ok: '切换'
+      }).then(function (ok) { if (ok) applyMode(); });
+      return;
+    }
+    applyMode();
   });
 
   $('match-body').addEventListener('change', function (e) {
@@ -336,7 +362,24 @@
     if (rb) {
       var id = rb.getAttribute('data-rebind');
       var it = items.filter(function (x) { return x.id === id; })[0];
-      if (it) { it.student_id = rb.value || null; it.student_name = ''; if (rb.value) it.match_status = 'manual_rebound'; }
+      if (it) {
+        it.student_id = rb.value || null;
+        var stu = (D.students || []).filter(function (s) { return String(s.id) === String(rb.value); })[0];
+        it.student_name = stu ? stu.name : '';
+        if (rb.value) {
+          it.match_status = 'manual_rebound';
+          it.match_label = '已手动改绑';
+          // 改绑必须同步写进 decisions：否则第 3 步仍按「默认」处理，个人报告会被发错范围
+          decisions[id] = { choice: 'student', studentIds: [String(rb.value)] };
+          pickerFor = id;
+        } else {
+          it.match_status = 'unmatched';
+          it.match_label = '未匹配';
+          delete decisions[id];
+        }
+        renderStage(); renderMatch();
+        if (cur === 3) renderStep3();
+      }
     }
   });
 
@@ -388,7 +431,10 @@
       payload.scope = { type: 'none', ids: [] };  // 兜底：matched 由后端自动绑本人
       var bad = null;
       todoItems().forEach(function (it) {
-        var d = decisions[it.id] || { choice: 'public', studentIds: [] };
+        // 只发送教师明确选择过的项；未决定的项交给后端按「仅教师可见」处理，
+        // 避免前端替老师默认「公共资料」而把个人报告发全年级。
+        var d = decisions[it.id];
+        if (!d) return;
         if (d.choice === 'public') {
           payload.per_item[it.id] = { scope: { type: 'grade', ids: [] } };
         } else if (d.choice === 'student') {

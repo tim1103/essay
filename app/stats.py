@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from .db import STATS_LOCK, get_db, query, query_one, tx
+from .db import STATS_LOCK, execute, get_db, query, query_one, tx
 from .utils import new_id, now_iso, parse_ts
 from .visibility import scope_matches
 
@@ -90,6 +90,19 @@ def stop_view(session_id: str, student_id: str) -> dict:
     return {"ok": True, "added": add}
 
 
+def sweep_stale_sessions(minutes: int = 10) -> int:
+    """清理超时未心跳的「正在看」会话。
+
+    学生直接关掉平板 / 断网时 pagehide 的 beacon 可能发不出去，
+    view_sessions 会永久停在 active=1。后台按 last_beat_at 兜底关闭。
+    """
+    cutoff = (datetime.now() - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    cur = execute(
+        "UPDATE view_sessions SET active=0, visible=0 WHERE active=1 AND last_beat_at < ?", (cutoff,)
+    )
+    return int(cur.rowcount or 0)
+
+
 def open_grade(grade_id: int, student) -> dict:
     db = get_db()
     ts = now_iso()
@@ -132,7 +145,7 @@ def personal_rows(date_from="", date_to="", student_id="", class_name="") -> lis
         FROM files f
         LEFT JOIN students s ON s.id = f.bound_student_id
         LEFT JOIN file_views v ON v.file_id = f.id AND v.student_id = f.bound_student_id
-        WHERE f.scope_type = 'single' AND f.kind = 'file'
+        WHERE f.scope_type = 'single' AND f.kind IN ('file','note')
     """
     args: list = []
     if student_id:
@@ -261,8 +274,12 @@ def _fmt_duration(seconds: int) -> str:
 
 
 def class_summary(date_from="", date_to="", class_name="") -> list[dict]:
-    """班级汇总：发布数（授权文件数）、打开人数/率、累计时长、成绩打开率。"""
-    students = query("SELECT * FROM students")
+    """班级汇总：发布数（授权文件数）、打开人数/率、累计时长、成绩打开率。
+
+    日期区间同时约束「发布」与「打开」：只按打开时间筛会让分母（发布数）
+    仍是全量，打开率被系统性低估/高估。
+    """
+    students = query("SELECT * FROM students WHERE is_active=1")
     classes = sorted({s["class_name"] for s in students if s["class_name"]})
     if class_name:
         classes = [c for c in classes if c == class_name]
@@ -289,6 +306,11 @@ def class_summary(date_from="", date_to="", class_name="") -> list[dict]:
                 targets_cache[f["id"]] = query(
                     "SELECT target_type, target_id FROM file_scope_targets WHERE file_id=?", (f["id"],)
                 )
+            # 发布日不在区间内的文件不进分母
+            if date_from and (f["sent_at"] or "") < date_from + " 00:00:00":
+                continue
+            if date_to and (f["sent_at"] or "") > date_to + " 23:59:59":
+                continue
             for s in members:
                 if not scope_matches(s, f["scope_type"], f["bound_student_id"], targets_cache[f["id"]]):
                     continue
@@ -306,6 +328,10 @@ def class_summary(date_from="", date_to="", class_name="") -> list[dict]:
         grade_pairs = 0
         grade_opened = 0
         for g in grades:
+            if date_from and (g["sent_at"] or "") < date_from + " 00:00:00":
+                continue
+            if date_to and (g["sent_at"] or "") > date_to + " 23:59:59":
+                continue
             if g["id"] not in grade_targets:
                 grade_targets[g["id"]] = query(
                     "SELECT target_type, target_id FROM grade_scope_targets WHERE grade_id=?", (g["id"],)
@@ -393,3 +419,58 @@ def class_summary_rows(summary: list[dict]) -> list[dict]:
         "duration": s["duration"],
         "seconds": s["total_seconds"],
     } for s in summary]
+
+
+# 班级汇总是聚合口径，不能复用明细表头（"发布数"被导出成"打开次数"）
+CLASS_EXPORT_COLUMNS = ["班级", "学生数", "发布数", "打开人数", "打开份次", "打开率", "累计时长", "累计秒", "成绩打开率"]
+
+
+def _class_row_values(s: dict) -> list:
+    return [
+        s["class_name"], s["students"], s["published"], s["opened_students"],
+        s["opened_pairs"], f"{s['open_rate']}%", s["duration"], s["total_seconds"],
+        f"{s['grade_rate']}%",
+    ]
+
+
+def export_class_csv(summary: list[dict]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(CLASS_EXPORT_COLUMNS)
+    for s in summary:
+        writer.writerow(_class_row_values(s))
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def export_class_xlsx(summary: list[dict], sheet_title: str = "班级汇总") -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet_title
+    ws.append(CLASS_EXPORT_COLUMNS)
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1E3A5F")
+    for s in summary:
+        ws.append(_class_row_values(s))
+    for i, w in enumerate([18, 10, 10, 10, 10, 10, 14, 10, 12], start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def validate_date_range(date_from: str, date_to: str) -> str | None:
+    """统计日期参数校验：非法格式返回错误文案（接口应返回 400，而不是静默空表）。"""
+    for value in (date_from, date_to):
+        if not value:
+            continue
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return f"日期格式不合法：{value}（应为 YYYY-MM-DD）"
+    if date_from and date_to and date_from > date_to:
+        return "开始日期不能晚于结束日期"
+    return None

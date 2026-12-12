@@ -116,9 +116,9 @@
         headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'fetch' }
       }).then(function () {
         if (item) item.classList.remove('unread');
-        window.location.href = href;
+        window.location.href = window.appUrl ? appUrl(href) : href;
       }).catch(function () {
-        window.location.href = href;
+        window.location.href = window.appUrl ? appUrl(href) : href;
       });
     });
   });

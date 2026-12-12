@@ -184,6 +184,8 @@ def add_favorite(file_id: str):
     row, item, reason = get_file_for_student(file_id, stu)
     if item is None:
         return abort_json(403, "无权收藏该内容")
+    if not item.get("openable", True):
+        return abort_json(403, "%s，暂时无法收藏" % (item.get("reason_text") or "该内容当前不可打开"))
     with tx() as db:
         db.execute(
             "INSERT OR IGNORE INTO favorites (student_id, file_id, created_at) VALUES (?,?,?)",
@@ -293,10 +295,12 @@ def sheet_preview(file_id: str):
         return jsonify({"error": "not_found"}), 404
     if reason:
         return abort_json(403, REASON_TEXT.get(reason, "不可查看"), reason)
+    if row["fmt_key"] != "excel":
+        return abort_json(400, "该文件不包含可查看的表格", "unsupported")
     if row["preview_status"] == "pending":
         return abort_json(409, "转换中", "pending")
     if row["preview_status"] == "failed" or not row["preview_path"] or not os.path.exists(row["preview_path"]):
-        return abort_json(500, "转换失败，请联系教师", "failed")
+        return abort_json(409, "表格转换失败，请联系教师", "failed")
     with open(row["preview_path"], "r", encoding="utf-8") as f:
         return jsonify({"html": f.read()})
 

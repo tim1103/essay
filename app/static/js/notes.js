@@ -29,7 +29,9 @@
 
     var m = T.modal(html, { wide: true });
     var host = m.el.querySelector('#note-scope');
-    T.scopePicker(host, { type: note ? note.scope : 'none', ids: [] });
+    var ids = ((note && note.targets) || '').split('|').filter(function (x) { return x; });
+    if (!ids.length && note && note.bound) ids = [note.bound];
+    T.scopePicker(host, { type: note ? note.scope : 'none', ids: ids });
 
     m.el.querySelector('[data-act=cancel]').addEventListener('click', function () { m.close(); });
     m.el.querySelector('[data-act=save]').addEventListener('click', function () {
@@ -65,6 +67,8 @@
       title: tr.getAttribute('data-title'),
       body: tr.getAttribute('data-body'),
       scope: tr.getAttribute('data-scope'),
+      targets: tr.getAttribute('data-targets') || '',
+      bound: tr.getAttribute('data-bound') || '',
       folder: tr.getAttribute('data-folder')
     });
   });

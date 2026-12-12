@@ -107,6 +107,7 @@ tr.batch-child td:first-child{color:var(--muted);font-size:12px}
         <tr data-id="{{ f.id }}" data-title="{{ f.title }}" data-scope="{{ f.scope_type }}"
             data-bound="{{ f.bound_student_id or '' }}" data-folder="{{ f.folder_id or '' }}"
             data-fmt="{{ f.fmt_key }}" data-match="{{ f.match_status or '' }}"
+            data-targets="{{ targets_map.get(f.id, '') }}"
             {% if in_group %}class="batch-child" data-batch-child="{{ f.batch_id }}"{% endif %}>
           <td>{% if in_group %}↳{% endif %}</td>
           <td>
@@ -119,7 +120,7 @@ tr.batch-child td:first-child{color:var(--muted);font-size:12px}
             {% if f.preview_status == 'failed' %}<span class="badge red">转换失败</span>{% endif %}
             {% if f.preview_status == 'pending' %}<span class="badge amber">转换中</span>{% endif %}
           </td>
-          <td>{{ scope_label.get(f.scope_type, f.scope_type) }}</td>
+          <td class="nowrap">{% if f.scope_type == 'none' %}仅教师{% else %}{{ scope_label.get(f.scope_type, f.scope_type) }}{% endif %}</td>
           <td>{{ (f.stu_name ~ '（' ~ f.bound_student_id ~ '）') if f.bound_student_id else '—' }}</td>
           <td>
             <div class="fd-prog" data-detail="{{ f.id }}" data-title="{{ f.title }}" style="cursor:pointer">
@@ -136,9 +137,10 @@ tr.batch-child td:first-child{color:var(--muted);font-size:12px}
           <td class="nowrap">{{ f.sent_at|dt }}</td>
           <td>
             <span class="status-cell">
-            {% if f.status == 'published' %}
+            {% if f.status == 'published' and f.scope_type == 'none' %}
+              <span class="badge gray" title="已入库但权限为仅教师，学生看不到">仅教师可见</span>
+            {% elif f.status == 'published' %}
               <span class="badge green">已发布</span>
-              {% if f.scope_type == 'none' %}<span class="badge gray" title="权限为“无权限（仅教师）”，学生看不到">学生不可见</span>{% endif %}
             {% elif f.status == 'pending' %}
               <span class="badge amber">待确认</span>
             {% elif f.status == 'withdrawn' %}

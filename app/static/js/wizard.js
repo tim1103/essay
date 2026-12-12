@@ -168,7 +168,7 @@
       '<input class="input" id="bind-filter" placeholder="按学号/姓名/班级筛选" style="margin-bottom:8px">' +
       '<select class="input" id="bind-select" size="10" style="width:100%">' +
       (D.students || []).map(function (s) {
-        return '<option value="' + s.id + '">' + s.id + ' ' + s.name + '（' + (s.class_name || '—') + '）</option>';
+        return '<option value="' + esc(s.id) + '">' + esc(s.id + ' ' + s.name + '（' + (s.class_name || '—') + '）') + '</option>';
       }).join('') + '</select>' +
       '<div class="modal-foot"><button class="btn" data-act="cancel">取消</button>' +
       '<button class="btn primary" data-act="save">确认改绑</button></div>';
@@ -185,8 +185,16 @@
       if (!sid) { T.toast('请选择学生', 'err'); return; }
       T.api('PATCH', '/api/grade-rows/' + rid + '/bind', { student_id: sid }).then(function () {
         m.close();
-        T.toast('已改绑，正在刷新匹配', 'ok');
-        parse(false);
+        T.toast('已改绑', 'ok');
+        // 局部更新而不是重新 parse：全量解析会重建 grade_rows，把手工改绑冲掉
+        rows.forEach(function (r) {
+          if (String(r.id) === String(rid)) {
+            r.student_id = sid;
+            r.match_status = 'manual_rebound';
+            r.match_label = '已手动改绑';
+          }
+        });
+        renderPreview();
       }).catch(function (err) { T.toast(err.message, 'err'); });
     });
   });

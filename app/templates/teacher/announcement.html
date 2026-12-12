@@ -8,7 +8,7 @@
   <form data-form-api="/api/announcement" data-method="PUT">
     <label class="field">
       <span>公告内容（纯文本，最多 2000 字）</span>
-      <textarea class="input" name="content" style="min-height:180px" placeholder="例如：本周五下午统一交作文本，注意书写规范。">{{ ann.content if ann else '' }}</textarea>
+      <textarea class="input" name="content" maxlength="2000" style="min-height:180px" placeholder="例如：本周五下午统一交作文本，注意书写规范。">{{ ann.content if ann else '' }}</textarea>
     </label>
     <label class="switch" style="display:inline-flex;margin-bottom:12px">
       <input type="checkbox" name="enabled" {% if not ann or ann.enabled %}checked{% endif %}>

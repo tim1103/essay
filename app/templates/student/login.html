@@ -16,6 +16,7 @@
     {% endif %}
 
     <form method="post" action="{{ url_for('auth.login') }}" autocomplete="on">
+      <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
       <label class="field">
         <span>学号</span>

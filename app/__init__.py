@@ -106,6 +106,8 @@ def create_app(config_path: str | None = None) -> Flask:
 
     dbmod.init_schema(app.config["DB_PATH"], hash_password("123456"))
     dbmod.ensure_columns(app.config["DB_PATH"])
+    for action in dbmod.migrate_legacy_data(app.config["DB_PATH"]):
+        print(f"[migrate] {action}", flush=True)
     dbmod.init_app(app)
     convert.init_app(app)
 
@@ -251,6 +253,7 @@ def _start_maintenance(app):
     def loop():
         import time
 
+        from .stats import sweep_stale_sessions
         from .uploads import sweep_expired, sweep_nonces
 
         while True:
@@ -259,6 +262,8 @@ def _start_maintenance(app):
                 with app.app_context():
                     n = sweep_expired(app)
                     sweep_nonces(app)
+                    sweep_stale_sessions(10)
+                    dbmod.sweep_item_reads()
                     if n:
                         print(f"[maintenance] 清理过期上传暂存 {n} 个", flush=True)
             except Exception as exc:  # pragma: no cover

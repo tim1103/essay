@@ -4,7 +4,7 @@
     python scripts/seed_demo.py           # 追加演示数据
     python scripts/seed_demo.py --reset   # 清空并重建（危险，仅演示环境）
 
-演示内容：12 名学生 / 2 个班级 / 2 个小组 / 3 篇随笔 / 4 份文件（PDF·TXT·图片·Excel）
+演示内容：12 名学生 / 2 个班级 / 3 篇随笔 / 4 份文件（PDF·TXT·图片·Excel）
 / 一套成绩 / 部分查看记录。
 """
 from __future__ import annotations
@@ -53,7 +53,7 @@ NOTES = [
      "第二段细节可以再放慢：把母亲整理书包的动作拆成三个小动作来写。\n"
      "结尾稍急，建议回扣开头那盏灯。\n\n评分：88 / 100", "single", ["2023001"]),
     ("朗诵组本周任务", "周四午休在阶梯教室合练，重点处理第二段的停顿与重音。\n"
-     "请自带稿子，不要背错段落顺序。", "group", ["1"]),
+     "请自带稿子，不要背错段落顺序。", "multi_student", ["2023007", "2023008"]),
 ]
 
 
@@ -216,9 +216,11 @@ def main():
             (fid, "note", title, scope, ids[0] if scope == "single" and ids else None,
              note_at, note_at, body, note_at),
         )
-        if scope == "group":
-            for gid in ids:
-                conn.execute("INSERT OR IGNORE INTO file_scope_targets VALUES (?,?,?)", (fid, "group", str(gid)))
+        ttype = ("class" if scope in ("class", "multi_class")
+                 else "student" if scope in ("single", "multi_student") else None)
+        if ttype:
+            for tid in ids:
+                conn.execute("INSERT OR IGNORE INTO file_scope_targets VALUES (?,?,?)", (fid, ttype, str(tid)))
 
     # 文件
     demo = ensure_demo_files(app)
@@ -268,7 +270,7 @@ def main():
         cur = conn.execute(
             "INSERT INTO grades (title, orig_name, storage_path, sheet_name, header_rows, scope_type, status,"
             " sent_at, header_json, ident_columns_json, created_at)"
-            " VALUES ('期中考试成绩','期中成绩底表.xlsx',?,'期中',1,'grade','published',?,?,'{}',?)",
+            " VALUES ('期中考试成绩','期中成绩底表.xlsx',?,'期中',1,'multi_student','published',?,?,'{}',?)",
             (grade_file[0], now, json.dumps(header, ensure_ascii=False), now),
         )
         gid = cur.lastrowid
@@ -279,14 +281,20 @@ def main():
                 " VALUES (?,?,?,?,?,?,?)",
                 (gid, cells[0], json.dumps(cells, ensure_ascii=False), "matched", cells[1], "高一(1)班", cells[0]),
             )
+            # 与真实发布口径一致：成绩权限 = multi_student，目标为有数据行的学生
+            conn.execute(
+                "INSERT OR IGNORE INTO grade_scope_targets (grade_id, target_type, target_id) VALUES (?,?,?)",
+                (gid, "student", cells[0]),
+            )
         conn.execute("INSERT OR IGNORE INTO grade_views (grade_id, student_id, first_open, last_open, open_count,"
                      " title_snapshot, class_snapshot) VALUES (?,?,?,?,1,'期中考试成绩','高一(1)班')",
                      (gid, "2023001", now, now))
 
     conn.close()
+    port = cfg["PORT"]
     print("演示数据已就绪。")
-    print("学生端 http://127.0.0.1:8000/login  学号 2023001 / 密码 123456（已设为免改密）")
-    print("教师端 http://127.0.0.1:8000/teacher/login  admin / 123456")
+    print(f"学生端 http://127.0.0.1:{port}/login  学号 2023001 / 密码 123456（已设为免改密）")
+    print(f"教师端 http://127.0.0.1:{port}/teacher/login  admin / 123456")
 
 
 if __name__ == "__main__":

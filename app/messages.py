@@ -187,7 +187,7 @@ def mark_all_read(student_id: str, items=None, grades=None, conn=None) -> dict:
             continue
         c.execute(
             "INSERT OR IGNORE INTO item_reads (student_id, kind, item_id, read_at)"
-            " VALUES (?, 'grade', ?, ?)", (student_id, str(g["id"]), stamp))
+            " VALUES (?, 'grade', ?, ?)", (student_id, int(g["id"]), stamp))
         grade_n += 1
     return {"plugin": plugin_n, "file": file_n, "grade": grade_n,
             "total": plugin_n + file_n + grade_n}

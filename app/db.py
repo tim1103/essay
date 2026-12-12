@@ -124,5 +124,69 @@ def ensure_columns(db_path: str) -> list[str]:
     return added
 
 
+def migrate_legacy_data(db_path: str) -> list[str]:
+    """存量数据口径迁移（幂等）。返回实际执行的动作列表。
+
+    1. 旧权限类型 teacher（语义就是「仅教师」）统一成 none；
+       已下线的 group 目标没有对应表，同样降级为 none，避免发布后谁都看不见。
+    2. item_reads 里成绩 id 历史写的是字符串，归一化成整数后再参与比较。
+    """
+    done: list[str] = []
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute("UPDATE files SET scope_type='none' WHERE scope_type IN ('teacher','group')")
+        if cur.rowcount:
+            done.append(f"scope_type teacher/group→none: {cur.rowcount}")
+        # 成绩 id 在 TEXT 列里存的是数字串：归一化为规范整数串，无法识别的脏行删除
+        cur = conn.execute(
+            "UPDATE item_reads SET item_id=CAST(CAST(item_id AS INTEGER) AS TEXT)"
+            " WHERE kind='grade' AND CAST(item_id AS INTEGER) > 0"
+            " AND item_id <> CAST(CAST(item_id AS INTEGER) AS TEXT)"
+        )
+        if cur.rowcount:
+            done.append(f"item_reads grade id→int: {cur.rowcount}")
+        cur = conn.execute(
+            "DELETE FROM item_reads WHERE kind='grade' AND CAST(item_id AS INTEGER) <= 0"
+        )
+        if cur.rowcount:
+            done.append(f"item_reads 非数字成绩 id 清理: {cur.rowcount}")
+        # 幽灵定向：目标学生/班级已不存在
+        for table, col in (("file_scope_targets", "file_id"), ("grade_scope_targets", "grade_id")):
+            cur = conn.execute(
+                f"DELETE FROM {table} WHERE target_type='student'"
+                " AND target_id NOT IN (SELECT id FROM students)"
+            )
+            if cur.rowcount:
+                done.append(f"{table} 删除失效学生目标: {cur.rowcount}")
+        cur = conn.execute(
+            "DELETE FROM file_scope_targets WHERE target_type='class'"
+            " AND target_id NOT IN (SELECT DISTINCT class_name FROM students)"
+        )
+        if cur.rowcount:
+            done.append(f"file_scope_targets 删除失效班级目标: {cur.rowcount}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return done
+
+
+def sweep_item_reads() -> int:
+    """清理消息中心已读记录里的孤儿行（文件已物理删除 / 成绩已删除）。
+
+    item_reads 只用于「已读」标记，不对应任何外键；回收站清空、成绩删除后
+    不联动会无限累积，且可能让同一 id 复用时出现「凭空已读」。
+    """
+    cur = execute(
+        "DELETE FROM item_reads WHERE"
+        " (kind='file' AND item_id NOT IN (SELECT id FROM files WHERE purged=0))"
+        " OR (kind='grade' AND item_id NOT IN (SELECT id FROM grades WHERE status<>'deleted'))"
+    )
+    return int(cur.rowcount or 0)
+
+
 def init_app(app):
     app.teardown_appcontext(close_db)

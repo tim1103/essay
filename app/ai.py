@@ -51,26 +51,34 @@ def _load_fernet(data_dir: str):
 
     path = keyring_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists():
-        # 原子落盘：先写临时文件再改名，避免并发时半截文件
-        tmp = path.with_suffix(".key.tmp")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    tmp = path.with_suffix(".key.tmp")
+
+    def _unlink(p):
+        try:
+            os.unlink(str(p))
+        except OSError:
+            pass
+
+    if path.exists():
+        # 上次异常退出可能留下 .key.tmp；主密钥已存在时直接清掉，避免永久 500
+        _unlink(tmp)
+    else:
+        try:
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # 残留的临时文件（O_EXCL 在 try 外会让之后每次启动都 500）：删掉重试一次
+            _unlink(tmp)
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(Fernet.generate_key())
         except Exception:
-            try:
-                os.unlink(str(tmp))
-            except OSError:
-                pass
+            _unlink(tmp)
             raise
         try:
             os.replace(str(tmp), str(path))
         except OSError:
-            try:
-                os.unlink(str(tmp))
-            except OSError:
-                pass
+            _unlink(tmp)
             raise
     try:
         os.chmod(str(path), stat.S_IRUSR | stat.S_IWUSR)

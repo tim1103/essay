@@ -18,13 +18,14 @@ from ..matching import MATCH_LABEL, build_roster, match_filename, match_grade_ro
 from ..previewers import decode_bytes
 from ..security import INITIAL_PASSWORD, audit, hash_password, teacher_required
 from ..settings_resolver import DEFAULTS, clear_setting, effective_settings, set_setting
-from ..stats import (class_summary, class_summary_rows, export_csv, export_xlsx,
-                     grade_rows, personal_rows, public_rows)
+from ..stats import (class_summary, class_summary_rows, export_class_csv, export_class_xlsx,
+                     export_csv, export_xlsx, grade_rows, personal_rows, public_rows,
+                     validate_date_range)
 from ..uploads import (UploadError, abort as abort_session, confirm, create_session,
                        list_items, remove_item, stage_direct_file)
 from ..utils import (as_bool, ensure_dir, ext_of, fmt_of, human_size, new_id, now_iso,
                      safe_join, title_of)
-from ..visibility import SCOPE_LABEL, scope_matches
+from ..visibility import SCOPE_LABEL, SCOPE_TYPES, scope_matches, scope_target_error
 
 bp = Blueprint("teacher_api", __name__, url_prefix="/api")
 
@@ -271,10 +272,16 @@ def api_folder_create():
     if not name:
         return _err("文件夹名称不能为空")
     parent_id = data.get("parent_id")
+    try:
+        parent_int = int(parent_id) if parent_id not in (None, "", 0, "0") else None
+    except (TypeError, ValueError):
+        return _err("父文件夹不合法")
+    if parent_int is not None and not query_one("SELECT 1 FROM folders WHERE id=?", (parent_int,)):
+        return _err("父文件夹不存在")
     with tx() as db:
         cur = db.execute(
             "INSERT INTO folders (parent_id, name, sort, created_at) VALUES (?,?,0,?)",
-            (int(parent_id) if parent_id else None, name, now_iso()),
+            (parent_int, name, now_iso()),
         )
         fid = cur.lastrowid
     audit("folder_create", name)
@@ -350,7 +357,9 @@ def api_upload_add():
         if mode != "auto":
             return {"match_status": "unmatched", "student_id": None, "match_note": "公共资料"}
         m = match_filename(name, roster)
-        return {"match_status": m["status"], "student_id": m["student_id"], "match_note": m["note"]}
+        stu = query_one("SELECT name FROM students WHERE id=?", (m["student_id"],)) if m["student_id"] else None
+        return {"match_status": m["status"], "student_id": m["student_id"], "match_note": m["note"],
+                "student_name": stu["name"] if stu else ""}
 
     added, skipped = [], []
     for f in files:
@@ -365,6 +374,15 @@ def api_upload_add():
             skipped.append({"name": f.filename, "reason": str(exc)})
         except Exception as exc:  # pragma: no cover
             skipped.append({"name": f.filename, "reason": f"上传失败：{exc}"})
+
+    # 0 字节文件没有任何可预览内容：直接拦下而不是静默入库
+    for item in [i for i in added if not i.get("size")]:
+        try:
+            remove_item(current_app, token, item["id"])
+        except Exception:
+            pass
+        added.remove(item)
+        skipped.append({"name": item["orig_name"], "reason": "文件为空（0 字节）"})
 
     return _ok(items=[_public_item(i) for i in added], skipped=skipped,
                total=len(list_items(current_app, token)))
@@ -462,23 +480,58 @@ def api_upload_confirm():
         return _err(str(exc))
     audit("upload_confirm", f"{result['total']} 个文件：发布 {result['published']}，仅教师 {result['teacher_only']}")
     return _ok(**result,
-               message=f"已发布 {result['published']} 份，仅教师保留 {result['teacher_only']} 份")
+               message=f"已发布 {result['published']} 份，仅教师保留 {result['teacher_only']} 份"
+                       f"（其中待处理 {result['pending']} 份）")
 
 
 # ======================= 文件 =======================
 
+def _normalized_scope(raw) -> tuple[dict, str | None]:
+    """把请求里的 scope 规范成 {type, ids}，并做白名单 / 存在性校验。"""
+    sc = raw if isinstance(raw, dict) else {}
+    stype = str(sc.get("type") or "none")
+    ids = [str(i) for i in (sc.get("ids") or []) if str(i).strip()]
+    err = scope_target_error(stype, ids)
+    return {"type": stype, "ids": ids}, err
+
+
+NOTE_MAX_CHARS = 20000
+
+
+def _folder_error(folder_id) -> str | None:
+    """folder_id 必须指向真实存在的文件夹；空值表示不放入文件夹。"""
+    if folder_id in (None, "", 0, "0"):
+        return None
+    try:
+        fid = int(str(folder_id).strip())
+    except (TypeError, ValueError):
+        return "文件夹不存在"
+    if not query_one("SELECT 1 FROM folders WHERE id=?", (fid,)):
+        return "文件夹不存在"
+    return None
+
+
 def _apply_scope(db, owner_id: str, scope: dict, kind: str = "file"):
     table = "file_scope_targets" if kind == "file" else "grade_scope_targets"
     idcol = "file_id" if kind == "file" else "grade_id"
-    db.execute(f"DELETE FROM {table} WHERE {idcol}=?", (owner_id,))
     stype = scope.get("type") or "none"
     ids = [str(i) for i in (scope.get("ids") or []) if str(i).strip()]
     ttype = {"class": "class", "multi_class": "class",
              "multi_student": "student", "single": "student"}.get(stype)
-    if ttype:
-        for tid in ids:
+    desired = set(ids) if ttype else set()
+    # 增量 diff：只删不在新集合里的、只插新增的。提交空 targets 时不会清空原有定向。
+    placeholders = ",".join("?" * len(desired)) if desired else ""
+    if ttype and desired:
+        db.execute(
+            f"DELETE FROM {table} WHERE {idcol}=? AND target_type=? AND target_id NOT IN ({placeholders})",
+            (owner_id, ttype, *desired),
+        )
+        for tid in desired:
             db.execute(f"INSERT OR IGNORE INTO {table} ({idcol}, target_type, target_id) VALUES (?,?,?)",
                        (owner_id, ttype, tid))
+        db.execute(f"DELETE FROM {table} WHERE {idcol}=? AND target_type<>?", (owner_id, ttype))
+    else:
+        db.execute(f"DELETE FROM {table} WHERE {idcol}=?", (owner_id,))
     return stype, ids
 
 
@@ -489,28 +542,35 @@ def api_file_patch(fid: str):
     row = query_one("SELECT * FROM files WHERE id=?", (fid,))
     if row is None:
         return _err("文件不存在", 404)
+    if row["status"] in ("withdrawn", "deleted"):
+        return _err("已撤回或已删除的内容不能编辑")
     note = []
     # —— 先校验，后写库：避免在事务中途 return 造成“权限目标已删、scope 未改”的脏状态 ——
+    scope, scope_err = None, None
     if "scope" in data and data["scope"] is not None:
-        sc = data["scope"]
-        stype = (sc.get("type") or "none") if isinstance(sc, dict) else "none"
-        ids = [str(i) for i in ((sc.get("ids") or []) if isinstance(sc, dict) else []) if str(i).strip()]
-        if stype in ("class", "multi_class", "multi_student") and not ids:
-            return _err("请选择该权限对应的目标")
-        if stype == "single":
-            bound_check = ids[0] if ids else data.get("bind_student_id")
-            if not bound_check:
-                return _err("请选择要绑定的学生")
-            if not query_one("SELECT 1 FROM students WHERE id=?", (str(bound_check),)):
-                return _err("学生不存在")
+        raw_scope = data["scope"]
+        if isinstance(raw_scope, dict):
+            raw_scope = dict(raw_scope)
+            if (raw_scope.get("type") == "single" and not (raw_scope.get("ids") or [])
+                    and data.get("bind_student_id")):
+                raw_scope["ids"] = [str(data["bind_student_id"])]
+        scope, scope_err = _normalized_scope(raw_scope)
+        if scope_err:
+            return _err(scope_err)
     if data.get("bind_student_id") and not query_one(
         "SELECT 1 FROM students WHERE id=?", (str(data["bind_student_id"]),)
     ):
         return _err("学生不存在")
+    if "folder_id" in data:
+        folder_err = _folder_error(data["folder_id"])
+        if folder_err:
+            return _err(folder_err)
+    if "note_body" in data and len(str(data["note_body"])) > NOTE_MAX_CHARS:
+        return _err(f"正文过长（最多 {NOTE_MAX_CHARS} 字）")
 
     with tx() as db:
-        if "scope" in data and data["scope"] is not None:
-            stype, ids = _apply_scope(db, fid, data["scope"])
+        if scope is not None:
+            stype, ids = _apply_scope(db, fid, scope)
             bound = None
             if stype == "single":
                 bound = ids[0] if ids else str(data.get("bind_student_id"))
@@ -528,7 +588,8 @@ def api_file_patch(fid: str):
             note.append(f"改绑到 {sid}")
         if "folder_id" in data:
             fid_folder = data["folder_id"]
-            db.execute("UPDATE files SET folder_id=? WHERE id=?", (int(fid_folder) if fid_folder else None, fid))
+            db.execute("UPDATE files SET folder_id=? WHERE id=?",
+                       (int(fid_folder) if fid_folder not in (None, "", 0, "0") else None, fid))
             note.append("更换文件夹")
         if "title" in data and row["kind"] == "note":
             db.execute("UPDATE files SET title=? WHERE id=?", (str(data["title"]).strip(), fid))
@@ -603,13 +664,14 @@ def api_note_create():
         return _err("请填写标题")
     if not body.strip():
         return _err("请填写正文")
-    scope = data.get("scope") or {"type": "none", "ids": []}
-    sc_type = (scope.get("type") or "none") if isinstance(scope, dict) else "none"
-    sc_ids = [str(i) for i in ((scope.get("ids") or []) if isinstance(scope, dict) else []) if str(i).strip()]
-    if sc_type == "single" and not sc_ids:
-        return _err("请选择要发布的同学")
-    if sc_type in ("class", "multi_class", "multi_student") and not sc_ids:
-        return _err("请选择该权限对应的目标")
+    if len(body) > NOTE_MAX_CHARS:
+        return _err(f"正文过长（最多 {NOTE_MAX_CHARS} 字）")
+    scope, scope_err = _normalized_scope(data.get("scope") or {"type": "none", "ids": []})
+    if scope_err:
+        return _err(scope_err)
+    folder_err = _folder_error(data.get("folder_id"))
+    if folder_err:
+        return _err(folder_err)
     fid = new_id()
     with tx() as db:
         stype, ids = _apply_scope(db, fid, scope)
@@ -633,21 +695,24 @@ def api_note_update(fid: str):
     if row["status"] != "published":
         return _err("已撤回或已删除的纯文本不能编辑，请重新发布")
     data = _body()
+    scope = None
     if data.get("scope"):
-        sc = data["scope"]
-        sc_type = sc.get("type") or "none"
-        sc_ids = [str(i) for i in (sc.get("ids") or []) if str(i).strip()]
-        if sc_type == "single" and not sc_ids:
-            return _err("请选择要发布的同学")
-        if sc_type in ("class", "multi_class", "multi_student") and not sc_ids:
-            return _err("请选择该权限对应的目标")
+        scope, scope_err = _normalized_scope(data["scope"])
+        if scope_err:
+            return _err(scope_err)
+    if "body" in data and len(str(data["body"])) > NOTE_MAX_CHARS:
+        return _err(f"正文过长（最多 {NOTE_MAX_CHARS} 字）")
+    if "folder_id" in data:
+        folder_err = _folder_error(data["folder_id"])
+        if folder_err:
+            return _err(folder_err)
     with tx() as db:
         if "title" in data:
             db.execute("UPDATE files SET title=? WHERE id=?", (str(data["title"]).strip(), fid))
         if "body" in data:
             db.execute("UPDATE files SET note_body=? WHERE id=?", (str(data["body"]), fid))
-        if "scope" in data and data["scope"]:
-            stype, ids = _apply_scope(db, fid, data["scope"])
+        if scope is not None:
+            stype, ids = _apply_scope(db, fid, scope)
             bound = ids[0] if stype == "single" and ids else None
             db.execute("UPDATE files SET scope_type=?, bound_student_id=? WHERE id=?", (stype, bound, fid))
         if "folder_id" in data:
@@ -799,8 +864,13 @@ def api_grade_parse():
     g = query_one("SELECT * FROM grades WHERE id=?", (gid,))
     if g is None:
         return _err("成绩记录不存在", 404)
+    if g["status"] != "draft":
+        return _err("只有草稿状态的成绩可以重新解析")
     sheet = data.get("sheet") or g["sheet_name"]
-    header_rows = int(data.get("header_rows") or 1)
+    try:
+        header_rows = int(data.get("header_rows") or 1)
+    except (TypeError, ValueError):
+        return _err("表头行数只能是 1 或 2")
     if header_rows not in (1, 2):
         return _err("表头行数只能是 1 或 2")
 
@@ -844,13 +914,27 @@ def api_grade_parse():
         parsed.append({"cells": cells, "raw": raw, "match": m, "excel_row": idx})
 
     with tx() as db:
+        # 重新解析不得冲掉教师的手工改绑：按 (学号, 姓名) 回填 manual_rebound 行的绑定
+        manual = {
+            (str(r["raw_no"] or ""), str(r["raw_name"] or "")): (r["student_id"], r["match_status"])
+            for r in query(
+                "SELECT raw_no, raw_name, student_id, match_status FROM grade_rows"
+                " WHERE grade_id=? AND match_status='manual_rebound' AND student_id IS NOT NULL",
+                (gid,),
+            )
+        }
         db.execute("DELETE FROM grade_rows WHERE grade_id=?", (gid,))
         for p in parsed:
+            sid = p["match"]["student_id"]
+            status = p["match"]["status"]
+            kept = manual.get((str(p["raw"]["no"] or ""), str(p["raw"]["name"] or "")))
+            if kept and kept[0]:
+                sid, status = kept[0], "manual_rebound"
             db.execute(
                 "INSERT INTO grade_rows (grade_id, student_id, row_json, match_status, raw_name, raw_class, raw_no)"
                 " VALUES (?,?,?,?,?,?,?)",
-                (gid, p["match"]["student_id"], json.dumps(p["cells"], ensure_ascii=False),
-                 p["match"]["status"], p["raw"]["name"], p["raw"]["class"], p["raw"]["no"]),
+                (gid, sid, json.dumps(p["cells"], ensure_ascii=False),
+                 status, p["raw"]["name"], p["raw"]["class"], p["raw"]["no"]),
             )
         db.execute(
             "UPDATE grades SET sheet_name=?, header_rows=?, header_json=?, ident_columns_json=? WHERE id=?",
@@ -879,6 +963,9 @@ def api_grade_row_bind(rid: int):
     row = query_one("SELECT * FROM grade_rows WHERE id=?", (rid,))
     if row is None:
         return _err("行不存在", 404)
+    g = query_one("SELECT status FROM grades WHERE id=?", (row["grade_id"],))
+    if g is None or g["status"] != "draft":
+        return _err("只有草稿状态的成绩可以改绑")
     if not sid:
         return _err("请选择学生")
     if not query_one("SELECT 1 FROM students WHERE id=?", (sid,)):
@@ -908,6 +995,10 @@ def api_grade_confirm(gid: int):
     g = query_one("SELECT * FROM grades WHERE id=?", (gid,))
     if g is None:
         return _err("成绩记录不存在", 404)
+    if g["status"] == "deleted":
+        return _err("该成绩已删除，不能发布")
+    if g["status"] != "draft":
+        return _err("只有草稿状态的成绩可以发布")
     matched_rows = query(
         "SELECT student_id FROM grade_rows WHERE grade_id=? AND student_id IS NOT NULL AND student_id<>''",
         (gid,),
@@ -959,6 +1050,11 @@ def _visible_grade_students(gid: int, stype: str) -> int:
 @bp.post("/grades/<int:gid>/withdraw")
 @teacher_required
 def api_grade_withdraw(gid: int):
+    g = query_one("SELECT * FROM grades WHERE id=?", (gid,))
+    if g is None:
+        return _err("成绩记录不存在", 404)
+    if g["status"] != "published":
+        return _err("只有已发布的成绩可以撤回")
     with tx() as db:
         db.execute("UPDATE grades SET status='withdrawn' WHERE id=?", (gid,))
     audit("grade_withdraw", str(gid))
@@ -968,9 +1064,13 @@ def api_grade_withdraw(gid: int):
 @bp.post("/grades/<int:gid>/delete")
 @teacher_required
 def api_grade_delete(gid: int):
-    row = query_one("SELECT storage_path FROM grades WHERE id=?", (gid,))
+    row = query_one("SELECT storage_path, status FROM grades WHERE id=?", (gid,))
+    if row is None:
+        return _err("成绩记录不存在", 404)
+    if row["status"] == "deleted":
+        return _err("该成绩已删除")
     with tx() as db:
-        # 成绩行保留（统计还要用），但源 Excel 立即物理删除并断开引用
+        # 源 Excel 同步物理删除；已发布/已撤回的成绩行保留供统计
         db.execute("UPDATE grades SET status='deleted', storage_path=NULL WHERE id=?", (gid,))
     if row and row["storage_path"] and os.path.exists(row["storage_path"]):
         try:
@@ -978,7 +1078,7 @@ def api_grade_delete(gid: int):
         except OSError:
             pass
     audit("grade_delete", str(gid))
-    return _ok(message="已移入回收站（统计保留）")
+    return _ok(message="已永久删除源成绩表（不可恢复，统计记录保留）")
 
 
 # ======================= 功能管控 =======================
@@ -1085,6 +1185,9 @@ def api_file_detail(fid: str):
 @bp.get("/stats/personal")
 @teacher_required
 def api_stats_personal():
+    date_err = validate_date_range(request.args.get("from", ""), request.args.get("to", ""))
+    if date_err:
+        return _err(date_err)
     return jsonify({"items": personal_rows(request.args.get("from", ""), request.args.get("to", ""),
                                            request.args.get("student", ""), request.args.get("class", ""))})
 
@@ -1092,6 +1195,9 @@ def api_stats_personal():
 @bp.get("/stats/public")
 @teacher_required
 def api_stats_public():
+    date_err = validate_date_range(request.args.get("from", ""), request.args.get("to", ""))
+    if date_err:
+        return _err(date_err)
     return jsonify({"items": public_rows(request.args.get("from", ""), request.args.get("to", ""),
                                          request.args.get("student", ""), request.args.get("class", ""))})
 
@@ -1099,6 +1205,9 @@ def api_stats_public():
 @bp.get("/stats/grades")
 @teacher_required
 def api_stats_grades():
+    date_err = validate_date_range(request.args.get("from", ""), request.args.get("to", ""))
+    if date_err:
+        return _err(date_err)
     return jsonify({"items": grade_rows(request.args.get("from", ""), request.args.get("to", ""),
                                         request.args.get("student", ""), request.args.get("class", ""))})
 
@@ -1106,6 +1215,9 @@ def api_stats_grades():
 @bp.get("/stats/class-summary")
 @teacher_required
 def api_stats_class():
+    date_err = validate_date_range(request.args.get("from", ""), request.args.get("to", ""))
+    if date_err:
+        return _err(date_err)
     return jsonify({"items": class_summary(request.args.get("from", ""), request.args.get("to", ""),
                                            request.args.get("class", ""))})
 
@@ -1119,26 +1231,31 @@ def api_stats_export():
     date_to = request.args.get("to", "")
     sid = request.args.get("student", "")
     cls = request.args.get("class", "")
-    if tab == "public":
+    date_err = validate_date_range(date_from, date_to)
+    if date_err:
+        return _err(date_err)
+    if tab == "class":
+        summary = class_summary(date_from, date_to, cls)
+        rows, name = class_summary_rows(summary), "班级汇总"
+        class_summary_data = summary
+    elif tab == "public":
         rows, name = public_rows(date_from, date_to, sid, cls), "公共资料统计"
     elif tab == "grades":
         rows, name = grade_rows(date_from, date_to, sid, cls), "成绩统计"
-    elif tab == "class":
-        rows, name = class_summary_rows(class_summary(date_from, date_to, cls)), "班级汇总"
     else:
         rows, name = personal_rows(date_from, date_to, sid, cls), "个人报告统计"
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
     audit("stats_export", f"{tab} {fmt} {len(rows)} 行")
     if fmt == "xlsx":
-        data = export_xlsx(rows, name[:28] or "统计")
+        data = export_class_xlsx(class_summary_data, name) if tab == "class" else export_xlsx(rows, name[:28] or "统计")
         return Response(
             data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f"attachment; filename={tab}_{stamp}.xlsx"},
         )
-    data = export_csv(rows)
+    data = export_class_csv(class_summary_data) if tab == "class" else export_csv(rows)
     return Response(
-        data, mimetype="text/csv; charset=utf-8",
+        data, mimetype="text/csv",
         headers={"Content-Disposition": f"attachment; filename={tab}_{stamp}.csv"},
     )
 
@@ -1157,10 +1274,12 @@ def api_announcement_get():
 def api_announcement_put():
     data = _body()
     content = str(data.get("content") or "").strip()
+    if len(content) > 2000:
+        return _err("公告过长（最多 2000 字）")
     enabled = 1 if data.get("enabled", True) else 0
     with tx() as db:
         db.execute("UPDATE announcement SET content=?, enabled=?, updated_at=? WHERE id=1",
-                   (content[:2000], enabled, now_iso()))
+                   (content, enabled, now_iso()))
     audit("announcement_update", f"enabled={enabled}")
     return _ok()
 
@@ -1197,6 +1316,10 @@ def api_recycle_empty():
     with tx() as db:
         db.execute("UPDATE files SET purged=1, storage_path=NULL, preview_path=NULL WHERE status='deleted' AND purged=0")
         db.execute("UPDATE grades SET storage_path=NULL WHERE status='deleted' AND storage_path IS NOT NULL")
+        db.execute(
+            "DELETE FROM item_reads WHERE kind='file' AND item_id IN"
+            " (SELECT id FROM files WHERE status='deleted')"
+        )
     audit("recycle_empty", f"物理删除 {len(rows)} 个文件，释放 {human_size(freed)}")
     return _ok(count=len(rows), freed=human_size(freed))
 
@@ -1432,8 +1555,12 @@ def api_plugins_inspect():
 def api_plugin_enable(pid: str):
     if not _valid_pid(pid):
         return _bad_pid()
-    from ..plugins.loader import PluginError, save_to_db, set_enabled
+    from ..plugins.loader import PluginError, plugin_status, save_to_db, set_enabled
 
+    # 未安装的插件不允许落「启用」行：幽灵行会被 loader 当成「教师停用过」，
+    # 之后真正安装同 id 插件时会被永久停用。
+    if not plugin_status(current_app, _plugin_registry(), pid).get("installed"):
+        return _err("插件未安装", 400)
     try:
         result = set_enabled(current_app, _plugin_registry(), pid, True)
     except PluginError as exc:
@@ -1452,8 +1579,10 @@ def api_plugin_enable(pid: str):
 def api_plugin_disable(pid: str):
     if not _valid_pid(pid):
         return _bad_pid()
-    from ..plugins.loader import PluginError, set_enabled, save_to_db
+    from ..plugins.loader import PluginError, plugin_status, set_enabled, save_to_db
 
+    if not plugin_status(current_app, _plugin_registry(), pid).get("installed"):
+        return _err("插件未安装", 400)
     try:
         result = set_enabled(current_app, _plugin_registry(), pid, False)
     except PluginError as exc:
@@ -1504,6 +1633,11 @@ def api_plugin_uninstall(pid: str):
     try:
         result = uninstall(current_app, _plugin_registry(), pid, purge_data=purge)
     except PluginError as exc:
+        # 幽灵行（目录已不在 / 从未安装）也要能删掉，否则这条记录永远清不掉
+        if str(exc) == "插件未安装" and query_one("SELECT 1 FROM plugins WHERE id=?", (pid,)):
+            execute("DELETE FROM plugins WHERE id=?", (pid,))
+            audit("plugin_uninstall", f"{pid}（清理残留记录）")
+            return _ok(ok=True, cleaned=True, message="已清理残留的插件记录")
         return _err(str(exc), 400)
     execute("DELETE FROM plugins WHERE id=?", (pid,))
     audit("plugin_uninstall", f"{pid}（{'连同数据' if purge else '保留数据'}）")
@@ -1607,8 +1741,15 @@ def api_plugin_messages():
     """插件推送消息记录（按批次聚合；供教师端核对推送与阅读情况）。"""
     from ..messages import recent_pushes
 
-    limit = int(request.args.get("limit") or 50)
-    limit = max(1, min(200, limit))
+    raw_limit = request.args.get("limit")
+    if raw_limit not in (None, ""):
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return _err("limit 必须是整数")
+        limit = max(1, min(200, limit))
+    else:
+        limit = 50
     rows = recent_pushes(limit=limit)
     return jsonify({"messages": rows})
 
@@ -1671,8 +1812,9 @@ def api_plugin_controls_set():
         # 删键而不是写空串：写空串后 get(key, <manifest default>) 会一直返回空串，
         # manifest 声明的默认值永远回不来（教师以为"恢复默认"，实际是空值）。
         handle.ctx.settings.delete(key)
-        audit("settings_update", f"plugin:{pid}:{key}=<已清空，回落默认 {ctrl.default!r}>")
-        return _ok(pid=pid, key=key, value=ctrl.default, cleared=True, is_set=False)
+        shown = _mask_secret(ctrl.default) if ctrl.type == "secret" else ctrl.default
+        audit("settings_update", f"plugin:{pid}:{key}=<已清空，回落默认>")
+        return _ok(pid=pid, key=key, value=shown, cleared=True, is_set=False)
     if ctrl.type == "bool":
         # 禁止 bool(value)：字符串 "false"/"0" 会被当成 True
         value = as_bool(value)
@@ -1726,7 +1868,7 @@ def api_ai_config_put():
             api_key=str(body.get("api_key") or ""),
             model=str(body.get("model") or "").strip(),
             timeout=int(body.get("timeout") or 0),
-            enabled=bool(body.get("enabled")),
+            enabled=as_bool(body.get("enabled")),
             data_dir=data_dir,
             actor=str(body.get("actor") or "teacher"),
         )

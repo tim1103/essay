@@ -40,13 +40,15 @@
   }
 
   function post(url, payload, beacon) {
-    var text = JSON.stringify(payload);
     if (beacon && navigator.sendBeacon) {
+      // sendBeacon 不能带自定义 header，CSRF 只能放 body（服务端已支持从 JSON 取）
+      var body = JSON.stringify(Object.assign({}, payload, { _csrf: csrf }));
       try {
-        navigator.sendBeacon(url, new Blob([text], { type: 'application/json' }));
+        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
         return Promise.resolve(null);
       } catch (e) {}
     }
+    var text = JSON.stringify(payload);
     return fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
@@ -58,6 +60,12 @@
 
   function toast(msg) {
     if (window.appToast) window.appToast(msg);
+  }
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
   }
 
   /* ---------------- 计时与已读 ---------------- */
@@ -454,7 +462,7 @@
       var menu = document.createElement('div');
       menu.className = 'col-menu';
       var html = '<div class="col-menu-title">筛选：' +
-        (th.textContent.replace('▾', '').trim() || ('第 ' + (colIdx + 1) + ' 列')) + '</div>';
+        escHtml(th.textContent.replace('▾', '').trim() || ('第 ' + (colIdx + 1) + ' 列')) + '</div>';
       values.forEach(function (v, i) {
         html += '<label><input type="checkbox" value="' + i + '"' +
           (!state.filters[colIdx] || state.filters[colIdx].has(v) ? ' checked' : '') +
@@ -640,7 +648,7 @@
     media.addEventListener('playing', ok);
     media.addEventListener('error', function () {
       if (D.fmt === 'video') {
-        showState(ICON.warn, '视频加载失败', '该视频可能正在转码或格式不受支持，请稍后刷新重试。', true);
+        showState(ICON.warn, '视频加载失败', '该视频暂不支持在线播放。', false);
       } else {
         showState(ICON.audio, '音频加载失败，请联系教师', '', true);
       }

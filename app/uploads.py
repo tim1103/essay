@@ -222,7 +222,8 @@ def stage_zip(app, token: str, file_storage, match_fn=None) -> dict:
                 parts = [p for p in name.replace("\\", "/").split("/") if p not in ("", ".")]
                 if not parts:
                     continue
-                if any(p in IGNORE_NAMES for p in parts) or any(p.startswith(".") for p in parts):
+                if any(p in IGNORE_NAMES for p in parts) or any(
+                        p.startswith(".") and p != ".." for p in parts):
                     continue
                 if name.startswith("/") or ".." in parts:
                     skipped.append({"name": name, "reason": "非法路径（zip-slip）"})
@@ -326,6 +327,19 @@ def _ensure_folder_chain(db, path_parts: list[str], cache: dict) -> int | None:
     return parent
 
 
+def _checked_scope(raw) -> dict:
+    """校验并规范化权限：类型白名单 + 目标存在性（防非法值/幽灵目标落库）。"""
+    from .visibility import scope_target_error
+
+    scope = raw if isinstance(raw, dict) else {}
+    stype = str(scope.get("type") or "none")
+    ids = [str(i) for i in (scope.get("ids") or []) if str(i).strip()]
+    err = scope_target_error(stype, ids)
+    if err:
+        raise UploadError(err)
+    return {"type": stype, "ids": ids}
+
+
 def confirm(app, token: str, options: dict) -> dict:
     """options: {mode, scope:{type, ids[]}, folder_id, per_item:{id:{scope:{...}, folder_id}}}"""
     cfg = app.config
@@ -334,9 +348,13 @@ def confirm(app, token: str, options: dict) -> dict:
     if not items:
         raise UploadError("暂存列表为空，请先添加文件")
 
-    default_scope = options.get("scope") or {"type": "none", "ids": []}
+    default_scope = _checked_scope(options.get("scope") or {"type": "none", "ids": []})
     default_folder = options.get("folder_id")
     per_item = options.get("per_item") or {}
+    # 逐文件覆盖的 scope 也必须在写库前校验（库里没有外键，幽灵目标不会自己报错）
+    for override in per_item.values():
+        if isinstance(override, dict) and override.get("scope"):
+            _checked_scope(override["scope"])
     folder_cache: dict = {}
     # 一次 confirm 会话 = 一次上传批次；同批入库的文件共用一个 batch_id，
     # 供教师端把同批个人批改报告聚合为可折叠分组（不新增上传流程）。
@@ -453,7 +471,8 @@ def confirm(app, token: str, options: dict) -> dict:
     except Exception:
         pass
 
-    return {"published": published, "teacher_only": teacher_only, "pending": pending, "total": len(created)}
+    return {"published": published, "teacher_only": teacher_only, "pending": pending,
+            "teacher_kept": max(0, teacher_only - pending), "total": len(created)}
 
 
 # ---------------- TTL 清理 ----------------

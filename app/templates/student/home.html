@@ -104,7 +104,7 @@
           <p class="msg-head-sub">
             共 <strong>{{ msg_center.counts.total }}</strong> 条未读
             {% if msg_center.counts.plugin %}· 插件 {{ msg_center.counts.plugin }}{% endif %}
-            {% if msg_center.counts.file %}· 新文件 {{ msg_center.counts.file }}{% endif %}
+            {% if msg_center.counts.file %}· 新内容 {{ msg_center.counts.file }}{% endif %}
             {% if msg_center.counts.grade %}· 新成绩 {{ msg_center.counts.grade }}{% endif %}
           </p>
         </div>
@@ -156,7 +156,7 @@
               <div class="msg-item-meta">{{ it.body }} · {{ it.time|dt('%Y-%m-%d %H:%M') }}</div>
             </div>
             <div class="msg-item-act">
-              <a class="msg-go" href="{{ url_for('student.view', file_id=it.id) }}">打开</a>
+              <a class="msg-go" href="{{ url_for('student.view', file_id=it.id) }}?from={{ tab }}">打开</a>
             </div>
           </div>
           {% else %}
@@ -301,7 +301,7 @@
       {% for it in items %}
       <div class="row {% if not it.openable %}gray{% endif %}" data-id="{{ it.id }}">
         {% if it.openable %}
-        <a class="row-main" href="{{ url_for('student.view', file_id=it.id) }}">
+        <a class="row-main" href="{{ url_for('student.view', file_id=it.id) }}?from={{ tab }}">
         {% else %}
         <a class="row-main blocked" href="#" data-blocked="{{ it.reason_text }}">
         {% endif %}

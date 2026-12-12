@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import secrets
+import stat
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -38,6 +40,44 @@ def normalize_base_path(value) -> str:
     return "" if p == "/" else p
 
 
+def _persistent_secret(data_dir: str, key: str, nbytes: int) -> str:
+    """读取或生成持久化密钥（data/secret.key，0600）。
+
+    以前未配置 secret_key / sso_secret 时每次启动都随机生成，重启后全部会话
+    与已发出的 SSO 链接立即失效。首次生成后落盘，之后的启动复用同一份。
+    """
+    path = os.path.join(data_dir, "secret.key")
+    data: dict = {}
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+    value = data.get(key)
+    if isinstance(value, str) and value:
+        return value
+
+    value = secrets.token_urlsafe(nbytes)
+    data[key] = value
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return value
+
+
 def load_config(ini_path: str | None = None) -> dict:
     ini_path = ini_path or os.environ.get("ESSAY_CONFIG") or os.path.join(BASE_DIR, "config.ini")
     cp = configparser.ConfigParser()
@@ -53,11 +93,11 @@ def load_config(ini_path: str | None = None) -> dict:
     secret = get("security", "secret_key", "")
     # 占位串（config.ini.example 里的 change-me* ）绝不能当真密钥启用
     if not secret or secret.startswith("change-me"):
-        secret = secrets.token_urlsafe(32)
+        secret = _persistent_secret(data_dir, "secret_key", 32)
 
     sso_secret = get("security", "sso_secret", "") or ""
     if not sso_secret or sso_secret.startswith("change-me"):
-        sso_secret = secrets.token_urlsafe(24)
+        sso_secret = _persistent_secret(data_dir, "sso_secret", 24)
 
     cfg = {
         "BASE_DIR": BASE_DIR,

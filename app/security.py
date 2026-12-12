@@ -174,10 +174,25 @@ def csrf_valid() -> bool:
         if isinstance(payload, dict):
             sent = payload.get("_csrf")
     expected = session.get("csrf")
-    return bool(sent and expected and hmac.compare_digest(str(sent), str(expected)))
+    return bool(sent and expected and _safe_digest(str(sent), str(expected)))
+
+
+def _safe_digest(a: str, b: str) -> bool:
+    """恒时比较任意 Unicode 字符串。
+
+    hmac.compare_digest 对非 ASCII str 会抛 TypeError（只接受 ASCII），
+    ``X-CSRF-Token: 中文`` 曾让全站写接口 500。先按 UTF-8 编码再比较。
+    """
+    try:
+        return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except (TypeError, AttributeError):
+        return False
 
 
 # ---------------- 登录限速（账号 + IP） ----------------
+# 注意：_fails 是进程内字典，只在单进程（默认 start.sh / 单 worker）部署下生效。
+# 若改成多 worker / 多实例，限速会按进程各自计数（并非失效，只是阈值被放大 N 倍）；
+# 需要严格限速时应改为 SQLite 表或 Redis 共享存储。
 _fails: dict[str, list] = {}
 _fail_lock = threading.Lock()
 

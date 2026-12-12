@@ -16,7 +16,7 @@ bp = Blueprint("student", __name__)
 TABS = [
     ("overview", "总览"),
     ("mine", "我的报告"),
-    ("class", "班级资料"),
+    ("class", "班级与年级资料"),
     ("grades", "成绩"),
     ("fav", "收藏"),
     ("messages", "消息"),
@@ -39,7 +39,9 @@ def _plugin_student_views() -> list[dict]:
     for handle, view in registry.student_views():
         if view.visible_control:
             try:
-                if not handle.ctx.settings.get(view.visible_control, True):
+                ctrl = next((c for c in handle.manifest.controls if c.key == view.visible_control), None)
+                default = ctrl.default if ctrl is not None else True
+                if not handle.ctx.settings.get(view.visible_control, default):
                     continue
             except Exception:
                 pass
@@ -109,23 +111,20 @@ def home():
         items = [it for it in items if it["favorited"]]
     # tab == 'all'：不筛选（未读入口用）
 
+    # 「只看未读」对所有页签生效：模板的 chip 在任何 tab 都可能显示，
+    # 只在 all/grades 生效会让 chip 与实际列表不符。
+    if unread_only:
+        items = [it for it in items if it["unread"]]
+        grades = [g for g in grades if g["unread"]]
+
     if tab == "grades":
-        if q:
-            items, grades = [], [g for g in grades if q.lower() in g["title"].lower()]
-        else:
-            items = []
-        if unread_only:
-            grades = [g for g in grades if g["unread"]]
+        # 成绩 tab 不套用文件搜索词：从文件页带过来的 q 会把成绩列表过滤成空
+        items = []
         grades.sort(key=lambda g: g["sent_at"] or "", reverse=(sort == "desc"))
-    elif tab == "all" and unread_only:
-        # “去看看”入口：tab=all + unread=1 时，文件与成绩都要按未读筛选。
-        # 修复：原实现只筛了 items，成绩未参与筛选，且模板只在 tab=='grades' 渲染成绩，
-        # 导致提示行红点计入的新成绩在此入口完全不可见。
+    elif tab == "all":
         if q:
             items = [it for it in items if q.lower() in (it["title"] or "").lower()]
             grades = [g for g in grades if q.lower() in g["title"].lower()]
-        items = [it for it in items if it["unread"]]
-        grades = [g for g in grades if g["unread"]]
         items.sort(key=lambda it: (it["sent_at"] or ""), reverse=(sort == "desc"))
         grades.sort(key=lambda g: g["sent_at"] or "", reverse=(sort == "desc"))
     else:
@@ -168,8 +167,15 @@ def home():
                 return None
 
             node = find(tree, folder_id)
-            subfolders = node["children"] if node else []
-            items = [it for it in items if it["folder_id"] == folder_id]
+            if node is None:
+                # 失效链接（文件夹已删除）不能静默显示空列表：回落根目录并说明原因
+                folder_id = None
+                subfolders = tree
+                items = [it for it in items if not it["folder_id"]]
+                tab_notice = "该文件夹不存在或已被删除，已为你显示全部文件。"
+            else:
+                subfolders = node["children"]
+                items = [it for it in items if it["folder_id"] == folder_id]
         else:
             subfolders = tree
             items = [it for it in items if not it["folder_id"]]
@@ -228,8 +234,14 @@ def view(file_id: str):
     stu = current_student()
     eff = effective_settings(stu)
     row, item, reason = get_file_for_student(file_id, stu)
-    if row is None and reason == "not_found":
-        return redirect(url_for("student.home"))
+    if row is None:
+        # 失效/已撤回的预览链接不能静默跳回首页：明确告知原因
+        from ..visibility import REASON_TEXT
+
+        return render_template(
+            "student/blocked.html", title="内容已失效",
+            message=REASON_TEXT.get("not_found"), item=None,
+        )
     if reason:
         from ..visibility import REASON_TEXT
 
@@ -241,6 +253,8 @@ def view(file_id: str):
 
     viewer = {
         "id": row["id"],
+        "back_url": url_for("student.home", tab=request.args.get("from") or
+                            ("mine" if row["scope_type"] == "single" else "overview")),
         "title": row["title"],
         "fmt_key": row["fmt_key"],
         "kind": row["kind"],
@@ -286,7 +300,8 @@ def grade_detail(gid: int):
     cells = json.loads(row["row_json"] or "[]")
     # 卡片式：身份列（学号/姓名/班级等）单独展示，其余列按「科目 + 分数」生成卡片。
     identity_keys = {"学号", "姓名", "班级", "考号", "座位号", "编号", "序号", "学生", "名字", "班", "性别"}
-    identity_prefixes = ("学号", "姓名", "班级", "考号", "座位号", "编号", "序号")
+    # 只对真·身份列用前缀匹配；「班级」不能用前缀，否则「班级排名」会被误当身份列隐藏
+    identity_prefixes = ("学号", "姓名", "考号", "座位号", "编号", "序号")
     identity, cards = [], []
     for h, c in zip(header, cells):
         name = str(h).strip()

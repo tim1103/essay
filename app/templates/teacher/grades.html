@@ -52,7 +52,9 @@
           </td>
           <td>
             <div class="row-actions">
+              {% if g.status != 'deleted' %}
               <a class="btn sm" href="{{ url_for('teacher.grade_view', gid=g.id) }}">查看</a>
+              {% endif %}
               {% if g.status == 'draft' %}
               <a class="btn sm" href="{{ url_for('teacher.grades_new') }}?grade={{ g.id }}">继续编辑</a>
               {% endif %}
@@ -62,7 +64,7 @@
               {% endif %}
               {% if g.status != 'deleted' %}
               <button class="btn sm danger" data-api="POST" data-url="/api/grades/{{ g.id }}/delete"
-                      data-confirm="删除成绩::删除后学生不可见，进入回收站（不可还原），统计保留。::请确认。::删除">删除</button>
+                      data-confirm="删除成绩::源成绩表将立即永久删除，不可恢复。::统计记录会保留。::删除">删除</button>
               {% endif %}
             </div>
           </td>

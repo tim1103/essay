@@ -39,8 +39,12 @@ def compute_sign(secret: str, sid: str, name: str, ts: str, nonce: str, order: i
 def verify_sign(secret: str, sid: str, name: str, ts: str, nonce: str, sign: str) -> bool:
     for msg in canonical_strings(sid, name, ts, nonce):
         expected = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
-        if hmac.compare_digest(expected, (sign or "").lower()):
-            return True
+        try:
+            if hmac.compare_digest(expected, (sign or "").lower()):
+                return True
+        except TypeError:
+            # 非 ASCII 的 sign 无法参与 compare_digest，按签名错误处理而不是 500
+            return False
     return False
 
 
@@ -69,7 +73,8 @@ def handle_sso(db, cfg, params: dict, ip: str, enabled: bool):
 
     try:
         ts_int = int(float(ts))
-    except ValueError:
+    except (ValueError, TypeError, OverflowError):
+        # 非数字 / "inf" / NaN 都可能来自构造请求：格式非法一律按参数错误返回
         log(sid, name, "BAD_PARAM", f"ts={ts}", ip, False)
         return {"ok": False, "code": "BAD_PARAM"}
 

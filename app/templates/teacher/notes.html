@@ -25,6 +25,8 @@
       <tbody>
         {% for n in rows %}
         <tr data-id="{{ n.id }}" data-title="{{ n.title }}" data-scope="{{ n.scope_type }}"
+            data-targets="{{ targets_map.get(n.id, '') }}"
+            data-bound="{{ n.bound_student_id or '' }}"
             data-body="{{ n.note_body or '' }}" data-folder="{{ n.folder_id or '' }}">
           <td>
             <div class="ellipsis">{{ n.title }}</div>
@@ -39,7 +41,7 @@
           </td>
           <td>
             <div class="row-actions">
-              <button class="btn sm" data-edit>编辑</button>
+              {% if n.status != 'withdrawn' %}<button class="btn sm" data-edit>编辑</button>{% endif %}
               {% if n.status == 'published' %}
               <button class="btn sm" data-api="POST" data-url="/api/files/{{ n.id }}/withdraw"
                       data-confirm="撤回纯文本::撤回后学生不可见，无法再次发布，需重新撰写。::请确认。::撤回">撤回</button>

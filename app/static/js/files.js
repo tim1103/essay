@@ -10,7 +10,9 @@
   if (!table) return;
 
   /* ---------------- 编辑弹窗（表格与抽屉共用） ---------------- */
-  function openEdit(id, title, scope, bound, folder, fmt, match) {
+  function openEdit(id, title, scope, bound, folder, fmt, match, targets) {
+    var initialIds = (targets || '').split('|').filter(function (x) { return x; });
+    if (!initialIds.length && bound) initialIds = [bound];
     var html = '<h3>编辑 · ' + T.esc(title) + '</h3>' +
       '<p class="hint-text">权限改变立即生效；改为非“一位同学”会自动清除绑定，文件从“我的报告”移入“班级资料”。</p>' +
       '<div class="panel-title" style="margin-top:10px">权限</div>' +
@@ -26,7 +28,7 @@
 
     var m = T.modal(html, { wide: true });
     var host = m.el.querySelector('#edit-scope');
-    T.scopePicker(host, { type: scope, ids: bound ? [bound] : [] });
+    T.scopePicker(host, { type: scope, ids: initialIds });
 
     if (fmt === 'word' || fmt === 'ppt' || fmt === 'excel') {
       var retry = document.createElement('button');
@@ -95,7 +97,8 @@
           tr ? (tr.getAttribute('data-bound') || '') : (j.bound_student_id || ''),
           tr ? (tr.getAttribute('data-folder') || '') : '',
           tr ? (tr.getAttribute('data-fmt') || '') : '',
-          tr ? (tr.getAttribute('data-match') || '') : ''
+          tr ? (tr.getAttribute('data-match') || '') : '',
+          tr ? (tr.getAttribute('data-targets') || '') : ''
         );
       };
       renderFdRows();
@@ -192,7 +195,8 @@
       tr.getAttribute('data-id'), tr.getAttribute('data-title'),
       tr.getAttribute('data-scope') || 'none',
       tr.getAttribute('data-bound') || '', tr.getAttribute('data-folder') || '',
-      tr.getAttribute('data-fmt'), tr.getAttribute('data-match') || ''
+      tr.getAttribute('data-fmt'), tr.getAttribute('data-match') || '',
+      tr.getAttribute('data-targets') || ''
     );
   });
 })();

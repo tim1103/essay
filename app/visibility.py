@@ -23,12 +23,45 @@ REASON_TEXT = {
 
 SCOPE_LABEL = {
     "none": "无权限（仅教师）",
+    "teacher": "仅教师（历史数据）",
     "grade": "全年级",
     "class": "全班",
     "multi_class": "部分班级",
     "multi_student": "部分同学",
     "single": "一位同学",
+    "group": "小组（已下线）",
 }
+
+# 全链路唯一合法的权限类型白名单：上传确认 / 改权限 / 纯文本 共用。
+# 历史遗留的 teacher（实为 none）与 group（已下线）不再接受写入。
+SCOPE_TYPES = {"none", "grade", "class", "multi_class", "multi_student", "single"}
+
+
+def scope_target_error(scope_type: str, ids) -> str | None:
+    """校验权限目标是否存在。返回错误文案，合法时返回 None。
+
+    class / multi_class → 班级名必须出现在当前学生表；
+    single / multi_student → 学生必须存在。避免落库「幽灵目标」——
+    发布成功但谁都看不见。
+    """
+    if scope_type not in SCOPE_TYPES:
+        return f"不支持的权限类型：{scope_type}"
+    ids = [str(i) for i in (ids or []) if str(i).strip()]
+    if scope_type in ("class", "multi_class"):
+        if not ids:
+            return "请选择该权限对应的班级"
+        for name in ids:
+            if not query("SELECT 1 FROM students WHERE class_name=? LIMIT 1", (name,)):
+                return f"班级不存在：{name}"
+    elif scope_type in ("single", "multi_student"):
+        if not ids:
+            return "请选择该权限对应的学生"
+        if scope_type == "single" and len(ids) > 1:
+            return "「一位同学」只能选择一名学生"
+        for sid in ids:
+            if not query("SELECT 1 FROM students WHERE id=? LIMIT 1", (sid,)):
+                return f"学生不存在：{sid}"
+    return None
 
 
 def scope_targets(file_id: str, kind: str = "file") -> list:
@@ -81,10 +114,25 @@ def opened_file_ids(student_id: str) -> set[str]:
     return {r["file_id"] for r in query("SELECT file_id FROM file_views WHERE student_id=?", (student_id,))}
 
 
-def confirmed_item_ids(student_id: str, kind: str) -> set[str]:
-    """消息中心里已确认已读的文件 / 成绩 id（不含真实打开记录）。"""
-    return {r["item_id"] for r in query(
-        "SELECT item_id FROM item_reads WHERE student_id=? AND kind=?", (student_id, kind))}
+def confirmed_item_ids(student_id: str, kind: str) -> set:
+    """消息中心里已确认已读的文件 / 成绩 id（不含真实打开记录）。
+
+    成绩 id 在库里是整数，item_reads.item_id 是 TEXT 列：历史数据里写的是
+    字符串，直接与整数比较永远不相等（「全部标为已读」对成绩永久失效）。
+    读取处统一归一化成 int，兼容存量脏数据。
+    """
+    out = set()
+    for r in query(
+        "SELECT item_id FROM item_reads WHERE student_id=? AND kind=?", (student_id, kind)
+    ):
+        value = r["item_id"]
+        if kind == "grade":
+            try:
+                value = int(str(value).strip())
+            except (TypeError, ValueError):
+                continue
+        out.add(value)
+    return out
 
 
 def collect_student_items(student, eff: dict | None = None) -> list[dict]:
@@ -93,18 +141,17 @@ def collect_student_items(student, eff: dict | None = None) -> list[dict]:
     rows = query(
         "SELECT * FROM files WHERE status='published' ORDER BY sent_at DESC, created_at DESC"
     )
+    # 一次性拉全量目标建映射：原来每个文件一次查询，学生首页随文件数线性变慢
     target_cache: dict[str, list] = {}
+    for t in query("SELECT file_id, target_type, target_id FROM file_scope_targets"):
+        target_cache.setdefault(t["file_id"], []).append(t)
     viewed = opened_file_ids(student["id"])
     confirmed = confirmed_item_ids(student["id"], "file")
     favorites = {r["file_id"] for r in query("SELECT file_id FROM favorites WHERE student_id=?", (student["id"],))}
 
     items = []
     for row in rows:
-        if row["id"] not in target_cache:
-            target_cache[row["id"]] = query(
-                "SELECT target_type, target_id FROM file_scope_targets WHERE file_id=?", (row["id"],)
-            )
-        if not scope_matches(student, row["scope_type"], row["bound_student_id"], target_cache[row["id"]]):
+        if not scope_matches(student, row["scope_type"], row["bound_student_id"], target_cache.get(row["id"], [])):
             continue
         can_open, reason = openable(row, eff)
         is_my_report = row["scope_type"] == "single" and row["bound_student_id"] == student["id"]
@@ -196,8 +243,12 @@ def bulk_unread_counts() -> dict[str, int]:
     # 与学生侧 collect_student_* 保持同一口径：file_views ∪ item_reads 才算已读
     confirmed_f = {(r["item_id"], r["student_id"]) for r in
                    query("SELECT item_id, student_id FROM item_reads WHERE kind='file'")}
-    confirmed_g = {(r["item_id"], r["student_id"]) for r in
-                   query("SELECT item_id, student_id FROM item_reads WHERE kind='grade'")}
+    confirmed_g = set()
+    for r in query("SELECT item_id, student_id FROM item_reads WHERE kind='grade'"):
+        try:
+            confirmed_g.add((int(str(r["item_id"]).strip()), r["student_id"]))
+        except (TypeError, ValueError):
+            continue
     grades = query("SELECT * FROM grades WHERE status='published'")
     gtargets: dict[int, list] = {}
     for t in query("SELECT * FROM grade_scope_targets"):
